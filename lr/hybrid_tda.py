@@ -138,7 +138,8 @@ class WaterTDA:
         mesh = tuple(map(int, match.groups()))
         self.distributed = distributed
         self.domain = GridDomain(mesh, self.comm if distributed else None)
-        self.grid = self.domain.integrator(self.lattice, self.positions, species, basis, device)
+        self.block_size = int(inp["nb2d"]) or 8
+        self.grid = self.domain.integrator(self.lattice, self.positions, species, basis, device, block_size=self.block_size)
         c, eps, occupations = read_gamma_wavefunctions(self.out / "wf_nao.txt")
         nocc = np.count_nonzero(occupations > 1.)
         if nvirt is None:
@@ -162,7 +163,8 @@ class WaterTDA:
         self.alpha = float(inp["exx_erfc_alpha"] if self.kernel == "hse" else inp["exx_fock_alpha"])
         self.omega = float(inp["exx_erfc_omega"]) if self.kernel == "hse" else 0.
         if self.kernel == "hse":
-            rho = self.domain.density(self.grid, 2*self.occ @ self.occ.T)
+            row, col = self.domain.ao_axes(self.grid, self.occ)
+            rho = self.grid.density(2*row @ col.T)
             rho *= occupations.sum() / (self.domain.sum(rho.sum())*self.grid.grid_weight)
             self.grad0 = self.gradient(self.domain.fftn(rho))
             sigma = np.sum(self.grad0**2, axis=-1)
@@ -171,7 +173,7 @@ class WaterTDA:
         self.v_threshold = float(inp["exx_v_threshold"])
 
     def exchange(self, source, *, derivatives=False):
-        """Build a rank-local exchange for independent transition and root tasks."""
+        """Build the exchange operator with the same AO ownership as Gint."""
         from pylri import RIExchange, read_ri_blocks
 
         if source not in ("files", "memory"):
@@ -201,7 +203,7 @@ class WaterTDA:
 
         partition = (0, 1)
         if self.distributed:
-            thresholds['comm'] = self.comm
+            thresholds.update(comm=self.comm, process_grid=self.domain.process_grid, block_size=self.block_size)
             if source == 'files':
                 return RIExchange.from_files(self.out, *geometry, **thresholds)
             partition = (self.comm.rank, self.comm.size)
@@ -240,11 +242,12 @@ class WaterTDA:
 
     def apply(self, x, exchange):
         amplitude = x.reshape(self.gaps.shape)
-        p = self.occ @ amplitude @ self.virt.T
-        rho = self.domain.orbital_density(self.grid, self.occ, amplitude, self.virt)
-        local = self.domain.project(self.grid, self.local_potential(rho), self.occ, self.virt)
-        hx = self.occ.T @ exchange.apply_exchange(p) @ self.virt
-        return (self.gaps*amplitude + local + self.alpha*hx).ravel()
+        occ = self.occ[self.grid.rows] if self.distributed else self.occ
+        virt = self.virt[self.grid.cols] if self.distributed else self.virt
+        p = occ @ amplitude @ virt.T
+        potential = self.local_potential(self.grid.density(p))
+        h = self.grid.local_matrix(potential) + self.alpha*exchange.apply_exchange(p)
+        return (self.gaps*amplitude + self.domain.sum(occ.T @ h @ virt)).ravel()
 
     def linear_operator(self, exchange):
         """Rank-local operator. solve() distributes its independent trial vectors."""

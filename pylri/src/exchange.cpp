@@ -1,3 +1,4 @@
+#include <RI/comm/mix/Communicate_Tensors_Map_Judge.h>
 #include <RI/physics/Exx.h>
 #include <mpi.h>
 #include <pybind11/numpy.h>
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -27,7 +29,7 @@ class GammaExchange
 public:
     GammaExchange(const std::array<Position, 3>& lattice, const std::vector<Position>& positions,
                   const std::vector<int>& counts, const py::object& cs, const py::object& vs,
-                  double c_threshold, double v_threshold, const std::string& device, MPI_Fint handle, bool partitioned)
+                  double c_threshold, double v_threshold, const std::string& device, MPI_Fint handle, bool partitioned, const std::array<int, 2>& grid)
         : partitioned_(partitioned), counts_(counts)
     {
         if (device == "cuda")
@@ -59,6 +61,23 @@ public:
             offsets_.push_back(offsets_.back() + counts[i]);
             atoms.emplace(i, positions[i]);
         }
+        blocked_ = grid[0] > 0;
+        // LibRI consumes complete atom pairs. Each pair has one input owner.
+        for (int i = 0; i < static_cast<int>(counts.size()); ++i)
+        {
+            if (!blocked_ || i % grid[0] == rank_ / grid[1])
+            {
+                row_offsets_[i] = nrow_;
+                nrow_ += counts[i];
+                row_atoms_.insert(i);
+            }
+            if (!blocked_ || i % grid[1] == rank_ % grid[1])
+            {
+                col_offsets_[i] = ncol_;
+                ncol_ += counts[i];
+                col_atoms_.emplace(i, Cell{0,0,0});
+            }
+        }
         auxiliary_.resize(counts.size());
         Blocks c;
         Blocks v;
@@ -86,27 +105,32 @@ public:
 
     Array apply(const py::object& density)
     {
-        const int nao = offsets_.back();
         Blocks dm;
-        read_inputs(false, [&] { dm = density_blocks(density); });
+        read_inputs(blocked_, [&] { dm = density_blocks(density); });
         // A trial-dependent threshold breaks linearity of the LR operator.
         exx_.set_Ds(dm, 0.);
         exx_.cal_Hs();
-        Array result({nao, nao});
+        Blocks owned;
+        if (blocked_)
+            owned = RI::Communicate_Tensors_Map_Judge::comm_map2(comm_, exx_.Hs, row_atoms_, col_atoms_);
+        const auto& contributions = blocked_ ? owned : exx_.Hs;
+        Array result({nrow_, ncol_});
         std::fill_n(result.mutable_data(), result.size(), 0.);
         auto h = result.mutable_unchecked<2>();
-        for (const auto& ai : exx_.Hs)
+        for (const auto& ai : contributions)
         {
             const int i = ai.first;
             for (const auto& pair : ai.second)
             {
                 const int j = pair.first.first;
                 const Tensor& block = pair.second;
+                const int row = row_offsets_.at(i);
+                const int col = col_offsets_.at(j);
                 for (int mu = 0; mu < counts_[i]; ++mu)
                     for (int nu = 0; nu < counts_[j]; ++nu)
                         // ABACUS closed-shell split 1/2 times -2 (exchange in
                         // Ry) times 2 (singlet projection). Alpha is external.
-                        h(offsets_[i] + mu, offsets_[j] + nu) -= 2. * block(mu, nu);
+                        h(row + mu, col + nu) -= 2. * block(mu, nu);
             }
         }
         return result;
@@ -152,7 +176,7 @@ public:
         int same_density = 0;
         Blocks l;
         Blocks r;
-        read_inputs(false, [&] {
+        read_inputs(blocked_, [&] {
             l = density_blocks(left);
             same_density = left.is(right);
             if (!same_density)
@@ -215,21 +239,23 @@ private:
         if (!raw || std::string("fiu").find(raw.dtype().kind()) == std::string::npos)
             throw std::invalid_argument("density must contain real numbers");
         const Array density = Array::ensure(raw);
-        const int nao = offsets_.back();
-        if (density.ndim() != 2 || density.shape(0) != nao || density.shape(1) != nao)
-            throw std::invalid_argument("Expected a square AO density of order sum(nao_per_atom)");
+        if (density.ndim() != 2 || density.shape(0) != nrow_ || density.shape(1) != ncol_)
+            throw std::invalid_argument(blocked_ ? "Unexpected local AO density shape" : "Expected a square AO density of order sum(nao_per_atom)");
         const auto p = density.unchecked<2>();
         Blocks dm;
         const Cell home{0,0,0};
-        for (int i = 0; i < static_cast<int>(counts_.size()); ++i)
+        for (int i : row_atoms_)
         {
-            for (int j = 0; j < static_cast<int>(counts_.size()); ++j)
+            for (const auto& col : col_atoms_)
             {
+                const int j = col.first;
+                const int row_start = row_offsets_.at(i);
+                const int col_start = col_offsets_.at(j);
                 Tensor block({size_t(counts_[i]), size_t(counts_[j])});
                 for (int mu = 0; mu < counts_[i]; ++mu)
                     for (int nu = 0; nu < counts_[j]; ++nu)
                     {
-                        const double value = p(offsets_[i] + mu, offsets_[j] + nu);
+                        const double value = p(row_start + mu, col_start + nu);
                         if (!std::isfinite(value))
                             throw std::invalid_argument("density must be finite");
                         block(mu, nu) = value;
@@ -299,6 +325,13 @@ private:
     int rank_;
     int size_;
     bool partitioned_;
+    bool blocked_;
+    int nrow_ = 0;
+    int ncol_ = 0;
+    std::map<int,int> row_offsets_;
+    std::map<int,int> col_offsets_;
+    std::set<int> row_atoms_;
+    std::set<std::pair<int,Cell>> col_atoms_;
     Exx exx_;
     std::vector<int> counts_;
     std::vector<py::ssize_t> auxiliary_;
@@ -315,7 +348,7 @@ PYBIND11_MODULE(_exchange, m)
     py::class_<GammaExchange>(m, "_GammaExchange")
         .def(py::init<const std::array<Position, 3>&, const std::vector<Position>&,
                       const std::vector<int>&, const py::object&, const py::object&, double, double,
-                      const std::string&, MPI_Fint, bool>())
+                      const std::string&, MPI_Fint, bool, const std::array<int, 2>&>())
         .def("apply", &GammaExchange::apply)
         .def("set_derivatives", &GammaExchange::set_derivatives)
         .def("exchange_force", &GammaExchange::exchange_force);

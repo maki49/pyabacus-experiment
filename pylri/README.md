@@ -19,9 +19,9 @@ OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
 
 LibComm 会从多个工作线程同时调用 MPI，单 rank 的交换力也会走这条通信路径。pylri 在进入原生收缩前检查 MPI 实际提供的线程级别。mpi4py 默认在初始化时请求 `MPI_THREAD_MULTIPLE`。由宿主程序初始化 MPI 时，应由宿主通过 `MPI_Init_thread` 请求这个级别。[绑定层检查](src/pylri/__init__.py)
 
-`RIExchange(..., comm=None)` 的缺省通信域是 `MPI.COMM_SELF`。在 `mpiexec` 下，各 rank 可以独立求不同的试探向量、响应列或激发态。每个参与任务的进程应持有该几何的完整 RI 数据。独立 LR 工作流采用这种分工。
+`RIExchange(..., comm=None)` 的缺省通信域是 `MPI.COMM_SELF`。在 `mpiexec` 下，各 rank 可以独立求不同的试探向量、响应列或激发态。每个参与任务的进程应持有该几何的完整 RI 数据。独立 LR 的默认模式采用这种分工。
 
-给 `RIExchange` 或 `from_files` 显式传入 `comm=MPI.COMM_WORLD` 或 `comm.Split(...)` 时，LibRI 将**同一个密度矩阵**的交换收缩分配给该通信域的进程。所有成员按相同顺序构造对象和调用方法，通信域在对象使用期间保持有效。通信域的 rank 0 提供输入，其他进程可以给几何、张量及密度传 `None`，也可以传全量副本。绑定层仅提交一次 $C,V,dC,dV$ 和每次的密度，LibRI 负责周期折叠、分配与通信。每个 rank 都收到求和后的完整 AO 交换矩阵和所有原子的力，交换力由 LibRI 内部归约。`from_files` 由 rank 0 读取 ABACUS 单 rank 格式的 `Cs`、`Vs`。
+给 `RIExchange` 或 `from_files` 显式传入 `comm=MPI.COMM_WORLD` 或 `comm.Split(...)` 时，LibRI 将**同一个密度矩阵**的交换收缩分配给该通信域的进程。所有成员按相同顺序构造对象和调用方法，通信域在对象使用期间保持有效。使用默认稠密 AO 布局时，通信域的 rank 0 提供输入，其他进程可以给几何、张量及密度传 `None`，也可以传全量副本。绑定层仅提交一次 $C,V,dC,dV$ 和每次的密度，LibRI 负责周期折叠、分配与通信。每个 rank 都收到求和后的完整 AO 交换矩阵和所有原子的力，交换力由 LibRI 内部归约。`from_files` 由 rank 0 读取 ABACUS 单 rank 格式的 `Cs`、`Vs`。
 
 ```python
 from mpi4py import MPI
@@ -45,7 +45,25 @@ OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
 
 本机使用 Intel MPI 2021.18、GNU OpenMP 和单线程 OpenBLAS，验证了 $2\times2$、$2\times4$ 和 $4\times1$（rank 数乘每 rank 的 OpenMP 线程数）。H₂O HSE 的 23 AO 定向密度测试中，$2\times2$ 和 $2\times4$ 的交换势对 $1\times1$ 最大绝对差为 $8.89\times10^{-16}$ Ry，交换力最大绝对差为 $9.78\times10^{-15}$ Ry/Bohr。
 
-几何拟合已按原子分布时，给构造函数传 `partitioned=True` 和同一个 `comm`。所有 rank 提供按第一原子索引平分的本地 $C,V$，随后以相同划分提供 $dC,dV$，无任务的 rank 传空字典。密度矩阵仍由 rank 0 提交，结果归约到各 rank。该接口可直接接收 pyabacus 的 `partition=(comm.rank, comm.size)` 拟合结果。
+几何拟合已按原子分布时，给构造函数传 `partitioned=True` 和同一个 `comm`。所有 rank 提供按第一原子索引平分的本地 $C,V$，随后以相同划分提供 $dC,dV$，无任务的 rank 传空字典。在默认稠密 AO 布局中，密度由 rank 0 提交，结果归约到各 rank。该接口可直接接收 pyabacus 的 `partition=(comm.rank, comm.size)` 拟合结果。
+
+### 二维块循环 AO 输入输出
+
+给 `RIExchange` 或 `from_files` 设置 `process_grid=(Pr, Pc)` 和 `block_size=b`，所有 rank 使用相同参数。通信域内按行优先编号，首个 AO 块属于进程坐标 $(0,0)$。`rows`、`cols` 给出本 rank 的全局 AO 下标，与相同描述符下的 pyabacus Gint 顺序相同。`apply_exchange` 接受并返回形状为 `(len(rows), len(cols))` 的矩形数组。有空轴的 rank 同样参与调用。下面的 $X$ 表示有向跃迁振幅。
+
+```python
+ex = RIExchange(lattice, positions, counts, Cs_local, Vs_local, comm=comm,
+                partitioned=True, process_grid=(2, 2), block_size=8)
+left = C_occ[ex.rows]
+right = C_virt[ex.cols]
+P_local = left @ X @ right.T
+H_local = ex.apply_exchange(P_local)
+K_mo = comm.allreduce(left.T @ H_local @ right)
+ex.set_derivatives(dCs_local, dVs_local)
+force = ex.exchange_force(P_local, P_local)
+```
+
+`partitioned` 指定几何积分的归属，AO 布局可与根进程读文件或分区生成的几何积分搭配。绑定层缓存 AO 片段与完整原子对之间的索引，内部重排数值缓冲区。LibRI 合并指向同一原子对的交换贡献，绑定层再返回本地 AO 片段。力接口的两个密度都遵从所选布局，各 rank 收到相同的原子力。LibRI 的工作内存还取决于单个原子块和收缩所需的数据。[数值重分布](src/pylri/_layout.py) · [LibRI 收缩](src/exchange.cpp)
 
 ### CUDA 版
 

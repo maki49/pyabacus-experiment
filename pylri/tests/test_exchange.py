@@ -145,6 +145,45 @@ class TestGammaExchange(unittest.TestCase):
         reference.set_derivatives(dc, dv)
         np.testing.assert_allclose(model.exchange_force(dm, dm), reference.exchange_force(dm, dm), atol=1e-11)
 
+    def test_block_cyclic_exchange_and_force(self):
+        world = MPI.COMM_WORLD
+        comm = world.Split(0, world.size-1-world.rank)
+        try:
+            reference = RIExchange(*self.geometry, self.cs, self.vs)
+            left, right = self.rng.normal(size=(2, 3, 3))
+            dc = tuple({k: self.rng.normal(size=v.shape) for k,v in self.cs.items()} for _ in range(3))
+            dv = tuple({k: self.rng.normal(size=v.shape) for k,v in self.vs.items()} for _ in range(3))
+            reference.set_derivatives(dc, dv)
+            h = reference.apply_exchange(right)
+            f = reference.exchange_force(left, right)
+            same = reference.exchange_force(right, right)
+            for dims, width in [(MPI.Compute_dims(comm.size, 2), 1), ((1, comm.size), 2)]:
+                exchange = RIExchange(*self.geometry, self.cs, self.vs, comm=comm,
+                                      process_grid=dims, block_size=width)
+                ir, ic = divmod(comm.rank, dims[1])
+                ao = np.arange(3)
+                rows = ao[ao//width % dims[0] == ir]
+                cols = ao[ao//width % dims[1] == ic]
+                np.testing.assert_array_equal(exchange.rows, rows)
+                np.testing.assert_array_equal(exchange.cols, cols)
+                slab = np.ix_(rows, cols)
+                p = right[slab]
+                np.testing.assert_allclose(exchange.apply_exchange(p), h[slab], atol=1e-12)
+                exchange.set_derivatives(dc, dv)
+                np.testing.assert_allclose(exchange.exchange_force(left[slab], p), f, atol=2e-11)
+                # Ranks may disagree locally about object identity.
+                alias = p if comm.rank % 2 == 0 else p.copy()
+                np.testing.assert_allclose(exchange.exchange_force(alias, p), same, atol=2e-11)
+                bad = np.empty((1, 0)) if comm.rank == 0 else p
+                with self.assertRaisesRegex(ValueError, "local AO"):
+                    exchange.apply_exchange(bad)
+                np.testing.assert_allclose(exchange.apply_exchange(2*p), 2*h[slab], atol=1e-12)
+            with self.assertRaises(ValueError):
+                RIExchange(*self.geometry, self.cs, self.vs, comm=comm,
+                           process_grid=(1, comm.size), block_size=0 if comm.rank == 0 else 1)
+        finally:
+            comm.Free()
+
     def test_text_layout(self):
         with TemporaryDirectory() as tmp:
             out = Path(tmp)

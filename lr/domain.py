@@ -13,6 +13,11 @@ class GridDomain:
         self.mesh = tuple(mesh)
         self.comm = comm
         self.size = comm.size if comm is not None else 1
+        # Parallel_Blkcyclic::init_grid without swap_grid uses the closest factors, Pr <= Pc.
+        pr = isqrt(self.size)
+        while self.size % pr:
+            pr -= 1
+        self.process_grid = (pr, self.size // pr)
         rank = comm.rank if comm is not None else 0
         if self.size > min(mesh[:2]):
             raise ValueError('Slab FFT needs at least one x and y plane per rank')
@@ -71,12 +76,7 @@ class GridDomain:
         args = (lattice, sites, species, basis, self.mesh)
         if self.comm is None:
             return GridIntegrator(*args, device=device)
-        # Parallel_Blkcyclic::init_grid without swap_grid uses the closest factors, Pr <= Pc.
-        pr = isqrt(self.size)
-        while self.size % pr:
-            pr -= 1
-        dims = (pr, self.size // pr)
-        return DistributedGridIntegrator(*args, comm=self.comm, process_grid=dims,
+        return DistributedGridIntegrator(*args, comm=self.comm, process_grid=self.process_grid,
                                          block_size=block_size, device=device, grid_slice=self.real_slice)
 
     def density(self, grid, dm):
@@ -93,6 +93,12 @@ class GridDomain:
         if self.comm is not None:
             left, right = left[grid.rows], right[grid.cols]
         return self.sum(left.T @ grid.local_matrix(potential) @ right)
+
+    def ao_axes(self, grid, coeff):
+        """Coefficient rows used on either side of a local AO fragment."""
+        if self.comm is None:
+            return coeff, coeff
+        return coeff[grid.rows], coeff[grid.cols]
 
     def global_layout(self, grid):
         if self.comm is None:

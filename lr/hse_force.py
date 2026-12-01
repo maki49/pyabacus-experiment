@@ -11,7 +11,7 @@ from pyabacus.io.stru import read_stru
 from lr.hybrid_tda import WaterTDA, hse_coefficients
 from lr.domain import collective_roots, collective_z
 from lr.parallel import get_comm, map_tasks, root_call
-from lr.lda_force import BOHR_ANG, RY_EV, ForceResult, ion_force, two_center_derivatives
+from lr.lda_force import BOHR_ANG, RY_EV, ForceResult, ion_force, grid_derivatives
 from lr_tda_hartree import read_gamma_wavefunctions
 
 
@@ -95,25 +95,24 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
         charges.append(float(head['z_valence']))
 
     domain = system.domain
-    layout = domain.global_layout(grid)
-
-    def read_two_center_derivatives():
-        basis = RadialCollection()
-        basis.build(len(system.orbital_files), system.orbital_files, 'o')
-        return two_center_derivatives(basis, upf, system.lattice, system.positions,
-                                      system.species, layout)
-
-    overlap, ds, dt, dvnl, offsets = root_call(comm, read_two_center_derivatives, buffers=True)
-    np.testing.assert_allclose(c.T@overlap@c, np.eye(nmo), atol=2e-7, rtol=0.)
+    basis = RadialCollection()
+    basis.build(len(system.orbital_files), system.orbital_files, 'o')
+    overlap, ds, dt, dvnl, offsets = grid_derivatives(
+        comm, distributed, grid, basis, upf, system.lattice, system.positions, system.species)
+    cr, cc = domain.ao_axes(grid, c)
+    np.testing.assert_allclose(domain.sum(cr.T @ overlap @ cc), np.eye(nmo), atol=2e-7, rtol=0.)
     dcore = dt+dvnl
     alpha = system.alpha
-    gs_dm = (c*occ)@c.T
-    rho_raw = domain.density(grid, gs_dm)
+    gs_dm = (cr*occ)@cc.T
+    rho_raw = grid.density(gs_dm)
     rho = rho_raw * (occ.sum()/(grid.grid_weight*domain.sum(rho_raw.sum())))
     local = SemilocalForce(system, rho, libxc)
     ionic = LocalIonicPotential(system.lattice, system.positions, system.species, domain.mesh, upf,
                                 float(system.input['ecutrho']), pseudo_rcut=float(system.input['pseudo_rcut']), fft=domain)
     exx = system.exchange('memory', derivatives=True)
+
+    def mo_exchange(dm):
+        return domain.sum(cr.T @ exx.apply_exchange(dm) @ cc)
 
     def mo(pot):
         return domain.project(grid, pot, c, c)
@@ -122,14 +121,14 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
 
     def basis_force(pot, dm):
         if distributed:
-            return grid.basis_force(pot, dm[np.ix_(grid.rows, grid.cols)])
+            return grid.basis_force(pot, dm)
         packed = np.empty(size)
         for i, j, _, pos, nr, nc in grid.block_layout:
             packed[pos:pos+nr*nc] = dm[offsets[i]:offsets[i+1], offsets[j]:offsets[j+1]].ravel()
         return domain.sum(grid.cal_gint_fvl(pot, packed))
 
     def frozen_force(dm, rho_dm):
-        force = -np.einsum('axij,ij->ax', dcore, dm)
+        force = -domain.sum(np.einsum('axij,ij->ax', dcore, dm))
         return force + basis_force(ionic.field, dm) + ionic.force(rho_dm)
 
     gaps = (eps[None, no:] - eps[:no, None]).ravel()
@@ -137,9 +136,9 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
     # One rank owns a full occupied/virtual column. Both kernels reuse its directed exchange.
     def response_column(index):
         i, a = divmod(index, nv)
-        pair = np.outer(c[:, i], c[:, no+a])
-        pair_density = domain.density(grid, pair)
-        hx = c.T@exx.apply_exchange(pair)@c
+        pair = np.outer(cr[:, i], cc[:, no+a])
+        pair_density = grid.density(pair)
+        hx = mo_exchange(pair)
         h = (4*mo(local.gs_response(pair_density)) + alpha*(hx+hx.T))[:no, no:].ravel()
         v = None
         if a < nactive:
@@ -148,9 +147,9 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
 
     if distributed:
         def hessian_action(x):
-            dm = c[:, :no] @ x.reshape(no, nv) @ c[:, no:].T
-            hx = c.T @ exx.apply_exchange(dm) @ c
-            local_h = mo(local.gs_response(domain.density(grid, dm)))
+            dm = cr[:, :no] @ x.reshape(no, nv) @ cc[:, no:].T
+            hx = mo_exchange(dm)
+            local_h = mo(local.gs_response(grid.density(dm)))
             return gaps*x + (4*local_h + alpha*(hx+hx.T))[:no, no:].ravel()
 
         roots, vectors, _ = collective_roots(comm, lambda x: system.apply(x, exx),
@@ -172,21 +171,21 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
         x[:, :nactive] = vector.reshape(no, nactive)
         p = np.zeros((nmo, nmo))
         p[:no, no:] = x
-        dm_x = c@p@c.T
-        rx = domain.density(grid, dm_x)
+        dm_x = cr@p@cc.T
+        rx = grid.density(dm_x)
         t = np.zeros_like(p)
         t[:no, :no] = -x@x.T
         t[no:, no:] = x.T@x
         b_trans = 2*system.local_potential(rx)
         b_third = local.third(rx)
-        q = c.T @ exx.apply_exchange(dm_x) @ c
+        q = mo_exchange(dm_x)
         # delta(P:H[P]) / delta(U) includes variations of both orbital indices of directed P.
         g_trans = mo(b_trans) @ ((p+p.T)/2) + alpha*(q@p.T + q.T@p)
 
         def orbital_gradient(rel):
-            dm = c@rel@c.T
-            vh = local.gs_response(domain.density(grid, dm))
-            fock = alpha/2 * (c.T@exx.apply_exchange(dm)@c)
+            dm = cr@rel@cc.T
+            vh = local.gs_response(grid.density(dm))
+            fock = alpha/2 * mo_exchange(dm)
             g = 2*(eps[:, None]*rel + (mo(vh+b_third)+fock)*occ + g_trans)
             return g, vh
 
@@ -207,13 +206,13 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
         t[no:, :no] = t[:no, no:].T
         g, vh = orbital_gradient(t)
         residual = np.max(abs(g-g.T))
-        dm = c@t@c.T
-        edm = c@((g+g.T)/4)@c.T
+        dm = cr@t@cc.T
+        edm = cr@((g+g.T)/4)@cc.T
         terms = {
-            'transition': basis_force(b_trans, (dm_x+dm_x.T)/2),
+            'transition': basis_force(b_trans, cr @ ((p+p.T)/2) @ cc.T),
             'third_derivative': basis_force(b_third, gs_dm),
-            'relaxed': frozen_force(dm, domain.density(grid, dm)) + basis_force(local.gs_potential, dm) + basis_force(vh, gs_dm),
-            'overlap': np.einsum('axij,ij->ax', ds, edm),
+            'relaxed': frozen_force(dm, grid.density(dm)) + basis_force(local.gs_potential, dm) + basis_force(vh, gs_dm),
+            'overlap': domain.sum(np.einsum('axij,ij->ax', ds, edm)),
             'exchange_transition': alpha*exx.exchange_force(dm_x, dm_x),
             'exchange_relaxed': alpha/2*exx.exchange_force(dm, gs_dm),
         }
@@ -222,7 +221,7 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
     def ground_force():
         ewald = ion_force(system.lattice, system.positions, np.array(charges)[system.species])
         force = frozen_force(gs_dm, rho_raw) + basis_force(local.gs_potential, gs_dm) + ewald
-        return force + (np.einsum('axij,ij->ax', ds, (c*(eps*occ))@c.T) + alpha/4*exx.exchange_force(gs_dm, gs_dm))
+        return force + (domain.sum(np.einsum('axij,ij->ax', ds, (cr*(eps*occ))@cc.T)) + alpha/4*exx.exchange_force(gs_dm, gs_dm))
 
     states = ([excited_state(i) for i in range(nroots)] if distributed else map_tasks(comm, nroots, excited_state))
     ground = ground_force() if distributed else root_call(comm, ground_force)

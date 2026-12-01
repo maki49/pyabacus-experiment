@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 from mpi4py import MPI
 
+from ._layout import collective_layout as _collective_layout
 from ._exchange import _GammaExchange, cuda_compiled
 
 
@@ -123,40 +124,59 @@ class RIExchange:
 
     With comm=None each rank operates independently on MPI.COMM_SELF.
     With a multi-rank intracommunicator every method is collective in the
-    same order. Rank zero supplies inputs; peers may supply None. LibRI
-    distributes the contraction and every rank receives the full result.
-    With partitioned=True each member supplies its disjoint first-atom partition of
-    Cs, Vs and derivatives (as returned by pyabacus); density is still supplied by rank zero.
+    same order. By default rank zero supplies the density and every rank receives
+    the full exchange matrix. Set process_grid=(Pr,Pc) and block_size=b on
+    every member for 2D block-cyclic AO input and output (row-major ranks, AO
+    block (0,0) on rank 0). rows and cols give the local global AO indices.
+    partitioned=True independently selects first-atom shards of Cs, Vs and
+    their derivatives (as returned by pyabacus).
     Keep the communicator active for the lifetime of this object.
     """
 
     def __init__(self, lattice, positions, nao_per_atom, Cs, Vs, *,
-                 c_threshold=0., v_threshold=0., device="cpu", comm=None, partitioned=False):
+                 c_threshold=0., v_threshold=0., device="cpu", comm=None, partitioned=False,
+                 process_grid=None, block_size=None):
         self._comm = _communicator(comm)
         lattice, positions, counts, ct, vt, device = _on_root(
             self._comm, lambda: _geometry(lattice, positions, nao_per_atom, c_threshold, v_threshold, device),
             broadcast=True)
         if self._comm.size > 1:
             partitioned = self._comm.bcast(partitioned, root=0)
+        self._layout = _collective_layout(self._comm, counts, process_grid, block_size)
+        grid = self._layout.grid if self._layout else (0, 0)
         self._native = _GammaExchange(lattice, positions, counts, Cs, Vs, ct, vt,
-                                      device, self._comm.py2f(), partitioned)
+                                      device, self._comm.py2f(), partitioned, grid)
+
+    @property
+    def rows(self):
+        """Global AO rows in local order for block-cyclic input and output."""
+        return self._layout.rows if self._layout else None
+
+    @property
+    def cols(self):
+        """Global AO columns in local order for block-cyclic input and output."""
+        return self._layout.cols if self._layout else None
 
     @classmethod
     def from_files(cls, output, lattice, positions, nao_per_atom, *,
-                   c_threshold=0., v_threshold=0., device="cpu", comm=None):
+                   c_threshold=0., v_threshold=0., device="cpu", comm=None, process_grid=None, block_size=None):
         """Read real OUT.*/Cs and Vs from a single-rank ABACUS producer on rank zero."""
         comm = _communicator(comm)
         blocks = _on_root(comm, lambda: read_ri_blocks(output, len(nao_per_atom)), broadcast=False)
         Cs, Vs = blocks if comm.rank == 0 else (None, None)
         return cls(lattice, positions, nao_per_atom, Cs, Vs,
-                   c_threshold=c_threshold, v_threshold=v_threshold, device=device, comm=comm)
+                   c_threshold=c_threshold, v_threshold=v_threshold, device=device, comm=comm,
+                   process_grid=process_grid, block_size=block_size)
 
     def apply_exchange(self, density):
         """Return the signed AO exchange response in Ry for exchange fraction one.
 
         Pass P = C_occ @ X @ C_virt.T, with no extra occupation or spin factor.
-        The singlet TDA exchange term is alpha * C_occ.T @ result @ C_virt.
+        With a layout, supply only this rank's P[np.ix_(rows, cols)] rectangle
+        and project the returned local H with a sum over ranks.
         """
+        if self._layout:
+            return self._layout.to_ao(self._native.apply(self._layout.to_atoms(density)))
         h = self._native.apply(density)
         if self._comm.size > 1:
             self._comm.Allreduce(MPI.IN_PLACE, h, op=MPI.SUM)
@@ -178,4 +198,8 @@ class RIExchange:
         spin and energy prefactors for the desired closed-shell force term.
         """
         # LibRI cal_force already reduces the atom forces across its communicator.
+        if self._layout:
+            identical = self._comm.allreduce(left is right, op=MPI.LAND)
+            left = self._layout.to_atoms(left)
+            right = left if identical else self._layout.to_atoms(right)
         return self._native.exchange_force(left, right)

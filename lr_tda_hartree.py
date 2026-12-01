@@ -88,7 +88,7 @@ def run(repo, work, libxc_path, *, comm=None, distributed=False):
         raise ValueError("Missing charge-density grid in the ABACUS running log")
     mesh = tuple(map(int, match.groups()))
     domain = GridDomain(mesh, comm if distributed else None)
-    grid = domain.integrator(lattice, sites * unit, species, basis)
+    grid = domain.integrator(lattice, sites * unit, species, basis, block_size=int(inp["nb2d"]) or 8)
     c, eps, occupations = read_gamma_wavefunctions(output / "wf_nao.txt")
     nocc = np.count_nonzero(occupations > 1.)
     nvirt = int(inp["nvirt"])
@@ -108,7 +108,8 @@ def run(repo, work, libxc_path, *, comm=None, distributed=False):
     coulomb[mask] = 16 * np.pi / g2[mask]  # 4π times 2 for Ry and 2 for singlet
     fxc = None
     if kernel == "lda":
-        rho0 = domain.density(grid, 2 * occ @ occ.T)
+        row, col = domain.ao_axes(grid, occ)
+        rho0 = grid.density(2 * row @ col.T)
         ne_grid = grid.grid_weight * domain.sum(rho0.sum())
         if comm.rank == 0:
             print(f"Grid-integrated ground-state density before normalization: {ne_grid:.10f}")

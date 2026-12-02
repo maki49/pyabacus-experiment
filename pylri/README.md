@@ -2,6 +2,8 @@
 
 `RIExchange` 计算闭壳层 singlet TDA 的实数 Γ 点交换项。每个固定几何和 Coulomb 核建立一个原生 `RI::Exx<int,int,3,double>`。计算不同向量时复用已经传入 LibRI 的 $C,V$，每次只更新 AO 跃迁密度并计算一次交换收缩。Python 不储存四指标双电子积分。
 
+从 pyabacus 传入 $C,V,dC,dV$ 时，pylri 可复用整个只读、C 连续的双精度块。两个扩展通过带版本和 ABI 标识的 NumPy base capsule 共享 LibRI 的底层存储；设置完成后可以释放 Python 字典和数组。普通 NumPy 数据、局部切片和旧版 pyabacus 的结果会复制到 LibRI 自有存储。MPI 重分布和设备上传仍由 LibRI 管理。
+
 ## 编译和验证
 
 需要 LibRI、LibComm、cereal 头文件、带头文件的 MPI、BLAS、OpenMP 和 C++17 编译器。mpi4py 与扩展应链接同一个 MPI 实现。本地测试用 LibRI `da2758c`、LibComm `965bf90`、Intel MPI 与 OpenBLAS。从 `pyabacus-call` 目录执行

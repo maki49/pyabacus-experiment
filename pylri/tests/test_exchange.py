@@ -59,6 +59,24 @@ class TestGammaExchange(unittest.TestCase):
         np.testing.assert_array_equal(exchange.apply_exchange(0.*p), np.zeros_like(p))
         np.testing.assert_allclose(exchange.apply_exchange(-p), -ref, atol=1e-11)
 
+    def test_plain_readonly_geometry_is_snapshotted(self):
+        def readonly_views(blocks):
+            result = {}
+            for key, array in blocks.items():
+                view = array.view()
+                view.setflags(write=False)
+                result[key] = view
+            return result
+
+        b, v = self.dense_tensors(self.cs, self.vs)
+        exchange = RIExchange(*self.geometry, readonly_views(self.cs), readonly_views(self.vs),
+                              device=self.device)
+        for array in (*self.cs.values(), *self.vs.values()):
+            array.fill(0)
+        p = self.rng.normal(size=(3, 3))
+        expected = -2 * np.einsum('umn,uv,vij,nj->mi', b, v, b, p)
+        np.testing.assert_allclose(exchange.apply_exchange(p), expected, atol=1e-11)
+
     def test_derivative_different_directed_densities_and_images(self):
         exchange = RIExchange(*self.geometry, self.cs, self.vs, device=self.device)
         left, right = self.rng.normal(size=(2, 3, 3))

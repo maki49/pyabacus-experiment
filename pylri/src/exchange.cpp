@@ -9,6 +9,8 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <memory>
+#include <valarray>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -23,6 +25,36 @@ using Exx = RI::Exx<int, int, 3, double>;
 using Tensor = RI::Tensor<double>;
 using Blocks = std::map<int, std::map<std::pair<int, Cell>, Tensor>>;
 using Array = py::array_t<double, py::array::c_style | py::array::forcecast>;
+
+// Optional interchange with pyabacus.ModuleRI. An ordinary ndarray has no valarray owner.
+Tensor geometry_tensor(const Array &data)
+{
+    const RI::Shape_Vector shape(std::vector<std::size_t>(data.shape(), data.shape() + data.ndim()));
+    const double *first = data.data();
+    const double *end = first + data.size();
+    if (!std::all_of(first, end, [](double value) { return std::isfinite(value); }))
+        throw std::invalid_argument("Nonfinite RI tensor value");
+
+    using Storage = std::shared_ptr<std::valarray<double>>;
+    static const char name[] = "pyabacus.ri.valarray.f64.v1." PYBIND11_INTERNALS_ID;
+    if (!data.writeable())
+    {
+        py::object base = data.base();
+        while (base && py::isinstance<py::array>(base))
+            base = py::reinterpret_borrow<py::array>(base).base();
+        if (base && PyCapsule_IsValid(base.ptr(), name))
+        {
+            const auto &storage = *static_cast<const Storage *>(PyCapsule_GetPointer(base.ptr(), name));
+            // A slice can share the capsule but cover only part of the underlying allocation.
+            if (storage && storage->size() == static_cast<std::size_t>(data.size()) &&
+                data.size() > 0 && std::begin(*storage) == first)
+                return Tensor(shape, storage);
+        }
+    }
+    Tensor owned(shape);
+    std::copy(first, end, owned.ptr());
+    return owned;
+}
 
 class GammaExchange
 {
@@ -308,14 +340,7 @@ private:
             {
                 set_aux(j, data.shape(1));
             }
-            std::vector<std::size_t> dims(data.shape(), data.shape() + data.ndim());
-            Tensor tensor{RI::Shape_Vector(dims)};
-            for (py::ssize_t k = 0; k < data.size(); ++k)
-            {
-                if (!std::isfinite(data.data()[k]))
-                    throw std::invalid_argument("Nonfinite RI tensor value");
-                tensor.ptr()[k] = data.data()[k];
-            }
+            Tensor tensor = geometry_tensor(data);
             blocks[i].emplace(std::make_pair(j, std::get<2>(key)), std::move(tensor));
         }
         return blocks;

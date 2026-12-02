@@ -1,0 +1,20 @@
+INPUT_PARAMETERS
+suffix h2
+calculation scf
+basis_type lcao
+ks_solver scalapack_gvx
+symmetry -1
+gamma_only 0
+nspin 1
+nbands 2
+dft_functional lda
+smearing_method fixed
+ecutwfc 35
+nx 36
+ny 36
+nz 36
+scf_thr 1e-12
+scf_nmax 100
+mixing_beta 0.5
+out_wfc_lcao 1
+cal_force 1

@@ -77,3 +77,30 @@ def read_charge_mesh(log):
     if not match:
         raise ValueError("Missing charge-density grid in the ABACUS running log")
     return tuple(map(int, match.groups()))
+
+
+def read_k_mesh(output):
+    """Actual unreduced k points from KPT.info; use explicit Direct KPT for full precision."""
+    lines = (output / "KPT.info").read_text().splitlines()
+    first = next(i for i, line in enumerate(lines) if "DIRECT_X" in line)
+    rows = []
+    for line in lines[first+1:]:
+        fields = line.split()
+        if len(fields) != 5 or not fields[0].isdigit():
+            break
+        rows.append([float(x) for x in fields[1:]])
+    if not rows:
+        raise ValueError(f"Empty k mesh in {output}/KPT.info")
+    data = np.array(rows)
+    kfile = output.parent / read_input(output / "INPUT.info").get("kpoint_file", "KPT")
+    if kfile.is_file():
+        fields = [line.partition("#")[0].split() for line in kfile.read_text().splitlines()]
+        fields = [row for row in fields if row]
+        if len(fields) >= 3 and fields[2][0].lower() == "direct":
+            raw = np.array([[float(x) for x in row[:4]] for row in fields[3:3+int(fields[1][0])]])
+            if raw.shape != data.shape or not np.allclose(raw[:, :3], data[:, :3], atol=1e-8, rtol=0):
+                raise ValueError("Expected an unreduced explicit Direct k mesh in ABACUS output order")
+            data = raw
+    if not np.all(np.isfinite(data)) or np.any(data[:, 3] <= 0):
+        raise ValueError("Expected finite k points and positive weights")
+    return data[:, :3], data[:, 3] / data[:, 3].sum()

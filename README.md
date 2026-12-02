@@ -114,6 +114,10 @@ H₂O 的四进程、每进程两线程 CPU 回归中，分布式 LDA 与 HSE �
 
 提交 `d3d4cbd95` 的回归使用同一 Si₁₆、64³ 算例、一个线程及默认 CPU 亲和性。40 对测量的 Python/C++ 耗时比中位数为 `vl` 1.016、`rho` 1.017、`dvlocal` 1.001、`fvl` 1.014，四项均通过逐元素检查。前两项测量的是 packed 接口。Γ 点稠密接口另有回归，覆盖输入原子顺序交错及有向密度矩阵，稠密势矩阵与密度现在直接复用积分器的 `HContainer`。
 
+## 指定 q 的 DFPT、声子与电声耦合
+
+从平衡 LCAO 基态可计算屏蔽顶角、力常数和按声子模归一化的耦合。周期 H₂ 算例含独立的超胞有限位移验收。[运行、输出与误差](dfpt/README.md)
+
 ## DFPT 用到的轨道梯度
 
 标量局域势力 `Gint_fvl` 接受调用方的密度矩阵 $P$，依次计算 $V\phi\,\Delta v$、$(V\phi\,\Delta v)P$，再与 $\nabla\phi$ 点乘并累加到各原子的三个力分量。密度矩阵的数值可以更换，但这一步已经消去了两个 AO 指标。需要一阶 Hamiltonian 的 AO 移动项时，现有 `Gint_dvlocal(full_triangle=true)` 更合适：它保留两个 AO 指标，对三个方向分别给出 $\langle\phi_{i0}|V|\nabla_\alpha\phi_{j\mathbf R}\rangle$。轨道中心移动导数有 $\partial_{\tau_\alpha}\phi=-\nabla_\alpha\phi$；原子位移引起的势自身变化 $\langle\phi_{i0}|\delta V|\phi_{j\mathbf R}\rangle$ 是另一项。上游已有 `Veff::cal_dH` 的全三角用法。现在可以在同一个 `grid` 上调用 `J = grid.cal_gint_dvlocal(V)` 和 `F = grid.cal_gint_fvl(V, P)`。`J` 的三行各自沿用 `block_layout`，`F` 的行按输入原子排序。两个自旋通道时给 `V` 和 `P` 各增加长度为 2 的首轴，返回两通道之和。一般有向 $P$ 给出两倍 ket 侧收缩，对称 $P$ 给出完整的固定势 AO 力。示例在同一体系逐原子对照这两种收缩。CUDA 积分器的 `fvl` 在设备上执行，`dvlocal` 使用原生 CPU 内核。[force 收缩](https://github.com/deepmodeling/abacus-develop/blob/5064965fa8c9fc13b05ef9a2215337672d5ac277/source/source_hamilt/module_gint/gint_fvl.cpp#L65-L79) · [单侧 AO 梯度积分](https://github.com/deepmodeling/abacus-develop/blob/5064965fa8c9fc13b05ef9a2215337672d5ac277/source/source_hamilt/module_gint/gint_dvlocal.cpp#L46-L54) · [按移动原子组装](https://github.com/deepmodeling/abacus-develop/blob/5064965fa8c9fc13b05ef9a2215337672d5ac277/source/source_lcao/module_operator_lcao/veff_dh.cpp#L70-L87)

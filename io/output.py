@@ -64,3 +64,17 @@ def energies_and_roots(case, count):
     if None in character:
         raise ValueError(f'Ambiguous root assignment in {case}')
     return ground, omega, character
+
+
+def read_cube(path):
+    """Scalar, single-frame ABACUS cube with z varying fastest."""
+    with path.open() as stream:
+        next(stream)
+        next(stream)
+        nat = int(next(stream).split()[0])
+        mesh = tuple(int(next(stream).split()[0]) for _ in range(3))
+        if nat < 0 or min(mesh) < 1:
+            raise ValueError(f"Expected a scalar cube on a positive mesh in {path}")
+        for _ in range(nat):
+            next(stream)
+        return np.fromstring(stream.read(), sep=" ").reshape(mesh)

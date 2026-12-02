@@ -4,29 +4,9 @@ import argparse
 from pathlib import Path
 
 import numpy as np
+from abacus_io import read_csr as reference
 from pyabacus.ModuleGint import GridIntegrator
 from pyabacus.ModuleNAO import RadialCollection
-
-
-def reference(path):
-    """Read the real, single-spin CSR fixture and retain every lattice translation."""
-    lines = path.read_text().splitlines()
-    nao = int(next(line.split()[0] for line in lines if "# number of localized basis" in line))
-    ncell = int(next(line.split()[0] for line in lines if "# number of Bravais" in line))
-    first = next(i for i, line in enumerate(lines) if line.strip() == "# CSR values") - 1
-    tokens = iter(" ".join(line.partition("#")[0] for line in lines[first:]).split())
-    blocks = {}
-    for _ in range(ncell):
-        translation = tuple(int(next(tokens)) for _ in range(3))
-        nnz = int(next(tokens))
-        values = np.fromiter((float(next(tokens)) for _ in range(nnz)), float)
-        columns = np.fromiter((int(next(tokens)) for _ in range(nnz)), int)
-        ptr = np.fromiter((int(next(tokens)) for _ in range(nao + 1)), int)
-        matrix = np.zeros((nao, nao))
-        matrix[np.repeat(np.arange(nao), np.diff(ptr)), columns] = values
-        blocks[translation] = matrix
-    assert next(tokens, None) is None
-    return blocks
 
 
 def check(repo, n, device="cpu"):

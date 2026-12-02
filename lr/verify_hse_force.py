@@ -7,11 +7,11 @@ import shutil
 import subprocess
 
 import numpy as np
-from pyabacus.io.stru import read_stru
+from abacus_io import energies_and_roots, native_tables, read_stru
 
 from lr.lda_force import BOHR_ANG, RY_EV
 from lr.parallel import get_comm, root_call
-from lr.verify_lda_force import LABELS, case_input, energies_and_roots, native_tables, native_reference_env
+from lr.verify_lda_force import LABELS, case_input, native_reference_env
 
 
 def generate(repo, base, abacus, step, jobs, native_device):

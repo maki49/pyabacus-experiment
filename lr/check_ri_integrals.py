@@ -3,27 +3,19 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-from pyabacus.io.stru import read_stru
+from abacus_io import cell_geometry, read_input, read_stru
 from pylri import RIExchange, read_ri_blocks
-
-
-def input_fields(path):
-    fields = [line.partition("#")[0].split() for line in path.read_text().splitlines()]
-    return {row[0]: row[1] for row in fields if len(row) >= 2}
 
 
 def reference_case(work, orbital_dir):
     structure = read_stru(work / "STRU")
     if structure["coord_type"] != "Cartesian":
         raise ValueError("This water reference expects Cartesian coordinates in lattice-constant units")
-    scale = structure["lat"]["const"]
-    lattice = np.array(structure["lat"]["vec"]) * scale
+    lattice, positions, species = cell_geometry(structure)
     elements = structure["species"]
-    positions = np.array([a["coord"] for el in elements for a in el["atom"]]) * scale
-    species = [it for it, el in enumerate(elements) for _ in el["atom"]]
-    inp = input_fields(work / "INPUT")
+    inp = read_input(work / "INPUT")
     output = work / f"OUT.{inp.get('suffix', 'ABACUS')}"
-    info = input_fields(output / "INPUT.info")
+    info = read_input(output / "INPUT.info")
     orbdir = orbital_dir or (work / info["orbital_dir"])
     orbitals = [str(orbdir / el["orb_file"]) for el in elements]
     auxiliary = [work / el["abfs_file"] for el in elements if "abfs_file" in el]

@@ -1,9 +1,9 @@
 """Compare two-center kinetic and KB projector derivatives to the ABACUS H2 fixture."""
 import argparse
 from pathlib import Path
-import re
 
 import numpy as np
+from abacus_io import read_complex_matrix as reference
 from pyabacus import ModuleBase, ModuleNAO
 
 
@@ -55,12 +55,6 @@ def derivative_blocks(kinetic, overlap_beta, orbitals, info, separation):
         one_side = dx @ info.coupling @ x.T
         dvnl += one_side + one_side.T
     return dt, dvnl
-
-
-def reference(path, shape):
-    pairs = re.findall(r"\(([\d.eE+\-]+),([\d.eE+\-]+)\)", path.read_text())
-    values = np.array([complex(float(re), float(im)) for re, im in pairs])
-    return values.reshape(shape)
 
 
 if __name__ == "__main__":

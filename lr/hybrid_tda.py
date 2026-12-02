@@ -4,17 +4,14 @@ import argparse
 import ctypes as ct
 from ctypes.util import find_library
 from pathlib import Path
-import re
-from xml.etree import ElementTree
 
 import numpy as np
 from scipy.sparse.linalg import LinearOperator, eigsh
 
 from lr.domain import GridDomain, collective_roots
 from lr.parallel import configure_device, get_comm, lowest_roots_mpi, map_tasks, root_call
-from lr_tda_hartree import read_gamma_wavefunctions, read_input
-from pyabacus.ModuleNAO import RadialCollection
-from pyabacus.io.stru import read_stru
+from abacus_io import (cell_geometry, load_orbitals, read_charge_mesh, read_gamma_wavefunctions,
+                       read_input, read_stru, read_upf_header)
 
 
 def hse_coefficients(rho, sigma, alpha, omega, libxc, order, density_threshold):
@@ -74,19 +71,11 @@ def hse_derivatives(rho, sigma, alpha, omega, libxc):
 
 def require_core_free_pseudo(path):
     """The local HSE response currently uses only the valence ground-state density."""
-    try:
-        with path.open("rb") as stream:
-            for _, element in ElementTree.iterparse(stream, events=("start",)):
-                if element.tag != "PP_HEADER":
-                    continue
-                flag = element.get("core_correction", "").strip().lower()
-                if flag in ("f", "false", ".false.", "0"):
-                    return
-                if flag in ("t", "true", ".true.", "1"):
-                    raise ValueError(f"HSE with NLCC requires the core density for fxc: {path}")
-                break
-    except ElementTree.ParseError as exc:
-        raise ValueError(f"Cannot verify the core correction in UPF header: {path}") from exc
+    flag = read_upf_header(path).get("core_correction", "").strip().lower()
+    if flag in ("f", "false", ".false.", "0"):
+        return
+    if flag in ("t", "true", ".true.", "1"):
+        raise ValueError(f"HSE with NLCC requires the core density for fxc: {path}")
     raise ValueError(f"Cannot verify the core_correction flag in the UPF header: {path}")
 
 
@@ -113,29 +102,22 @@ class WaterTDA:
         structure = read_stru(work / "STRU")
         if structure["coord_type"] != "Cartesian":
             raise ValueError("Expected ABACUS Cartesian sites in units of the lattice constant")
-        scale = structure["lat"]["const"]
-        self.lattice = np.array(structure["lat"]["vec"]) * scale
+        self.lattice, self.positions, species = cell_geometry(structure)
         elements = structure["species"]
         self.auxiliary_files = [work / el["abfs_file"] for el in elements if "abfs_file" in el]
         if self.kernel == "hse":
             for el in elements:
                 require_core_free_pseudo(work / inp["pseudo_dir"] / el["pp_file"])
-        self.positions = np.array([a["coord"] for el in elements for a in el["atom"]]) * scale
-        species = [it for it, el in enumerate(elements) for _ in el["atom"]]
         orbital_dir = work / inp.get("orbital_dir", (repo / "tests/PP_ORB").resolve())
         orbitals = [str(orbital_dir / el["orb_file"]) for el in elements]
         self.species = species
         self.orbital_files = orbitals
-        basis = RadialCollection()
-        basis.build(len(orbitals), orbitals, "o")
+        basis = load_orbitals(orbitals)
         self.nao_per_atom = [sum((2*l + 1)*basis.nzeta(it, l) for l in range(basis.lmax(it) + 1)) for it in species]
         log = (self.out / "running_scf.log").read_text()
         if "#SCF IS CONVERGED#" not in log:
             raise ValueError("A converged ground state is required")
-        match = re.search(r"FFT grid for charge/potential\s*=\s*\[\s*(\d+),\s*(\d+),\s*(\d+)", log)
-        if not match:
-            raise ValueError("Missing charge FFT grid")
-        mesh = tuple(map(int, match.groups()))
+        mesh = read_charge_mesh(log)
         self.distributed = distributed
         self.domain = GridDomain(mesh, self.comm if distributed else None)
         self.block_size = int(inp["nb2d"]) or 8

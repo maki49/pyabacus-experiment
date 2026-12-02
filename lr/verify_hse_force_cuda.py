@@ -7,7 +7,7 @@ import numpy as np
 from lr.hse_force import force_components
 from lr.parallel import get_comm, root_call
 from lr.verify_hse_force import check
-from lr_tda_hartree import read_input
+from abacus_io import read_input
 
 
 def verify_devices(repo, reference, libxc, *, ground_state=None, step=1e-5):

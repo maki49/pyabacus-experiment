@@ -5,20 +5,17 @@ import ctypes as ct
 from ctypes.util import find_library
 from dataclasses import dataclass
 from pathlib import Path
-import re
 
 import numpy as np
 from pyabacus import ModuleBase, ModuleNAO
 from pyabacus.ModuleGint import LocalIonicPotential
-from pyabacus.io.stru import read_stru
+from abacus_io import (cell_geometry, load_orbitals, read_charge_mesh, read_complex_matrix,
+                       read_gamma_wavefunctions, read_input, read_stru, read_upf_header)
 from scipy.linalg import eigh, solve
 from scipy.special import erfc
-from xml.etree.ElementTree import iterparse
 
 from lr.domain import GridDomain, collective_roots, collective_z
 from lr.parallel import get_comm, map_tasks, root_call
-from lr_tda_hartree import read_gamma_wavefunctions, read_input
-from two_center import reference as read_complex_matrix
 
 # Use the output units of the source calculation (source_base/constants.h).
 RY_EV = 13.605698
@@ -232,23 +229,16 @@ def load_case(repo, work, check_two_center=False, *, comm=None, distributed=Fals
         raise ValueError('This driver expects Cartesian positions in units of LATTICE_CONSTANT')
     orbital_dir = work / inp['orbital_dir'] if 'orbital_dir' in inp else repo / 'tests/PP_ORB'
     pp_dir = work / inp['pseudo_dir'] if 'pseudo_dir' in inp else repo / 'tests/PP_ORB'
-    basis = ModuleNAO.RadialCollection()
     orbitals = [str(orbital_dir / el['orb_file']) for el in stru['species']]
     valence = []
     for el in stru['species']:
-        with (pp_dir / el['pp_file']).open('rb') as file:
-            head = next(elem.attrib for _, elem in iterparse(file, events=('start',)) if elem.tag == 'PP_HEADER')
+        head = read_upf_header(pp_dir / el['pp_file'])
         if head.get('core_correction', '').upper() != 'F' or head.get('pseudo_type') != 'NC':
             raise ValueError('This driver requires norm-conserving UPF2 potentials without NLCC')
         valence.append(float(head['z_valence']))
-    basis.build(len(orbitals), orbitals, 'o')
-    scale = stru['lat']['const']
-    lattice = np.array(stru['lat']['vec']) * scale
-    sites = np.array([a['coord'] for el in stru['species'] for a in el['atom']]) * scale
-    species = [it for it, el in enumerate(stru['species']) for _ in el['atom']]
-    log = (out / 'running_scf.log').read_text()
-    pattern = r'FFT grid for charge/potential\s*=\s*\[\s*(\d+),\s*(\d+),\s*(\d+)'
-    mesh = tuple(map(int, re.search(pattern, log).groups()))
+    basis = load_orbitals(orbitals)
+    lattice, sites, species = cell_geometry(stru)
+    mesh = read_charge_mesh((out / 'running_scf.log').read_text())
     domain = GridDomain(mesh, comm if distributed else None)
     grid = domain.integrator(lattice, sites, species, basis, block_size=int(fields["nb2d"]) or 8)
     c, eps, occ = read_gamma_wavefunctions(out / 'wf_nao.txt')

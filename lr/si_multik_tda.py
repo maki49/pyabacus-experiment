@@ -2,30 +2,13 @@
 import argparse
 import json
 from pathlib import Path
-import re
 
 import numpy as np
 from mpi4py import MPI
-from pyabacus.ModuleNAO import RadialCollection
-from pyabacus.io.stru import read_stru
+from abacus_io import (cell_geometry, load_orbitals, read_complex_matrix as read_hk, read_csr,
+                       read_input, read_k_wavefunctions as wavefunctions, read_stru)
 
-from grid_integrals import reference as read_csr
 from lr.domain import GridDomain
-from lr_tda_hartree import read_input
-from two_center import reference as read_hk
-
-
-def wavefunctions(path):
-    bands = re.split(r"^\s*\d+ \(band\)\s*$", path.read_text(), flags=re.M)
-    nao = int(re.search(r"(\d+) \(number of orbitals\)", bands[0])[1])
-    coeff, energy, occ = [], [], []
-    for band in bands[1:]:
-        e, f, data = band.strip().split("\n", 2)
-        energy.append(float(e.split()[0]))
-        occ.append(float(f.split()[0]))
-        pairs = np.asarray(data.split(), float).reshape(nao, 2)
-        coeff.append(pairs[:, 0] + 1j*pairs[:, 1])
-    return np.asarray(coeff).T, np.array(energy), np.array(occ)
 
 
 def load_grid_reference(case, comm):
@@ -112,11 +95,8 @@ def run(repo, case, comm):
     structure = read_stru(case/"STRU")
     assert structure["coord_type"] == "Cartesian"
     el, = structure["species"]
-    unit = structure["lat"]["const"]
-    lattice = np.array(structure["lat"]["vec"])*unit
-    sites = np.array([a["coord"] for a in el["atom"]])*unit
-    basis = RadialCollection()
-    basis.build(1, [str(repo/"tests/PP_ORB"/el["orb_file"])], "o")
+    lattice, sites, _ = cell_geometry(structure)
+    basis = load_orbitals([repo/"tests/PP_ORB"/el["orb_file"]])
     domain, ref_rho, ref_field = load_grid_reference(case, comm)
     with (case/f"native-hR-R-{comm.rank}.txt").open() as f:
         pr, pc, ir, ic, nb = map(int, f.readline().split())

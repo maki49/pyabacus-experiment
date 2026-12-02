@@ -4,32 +4,13 @@ import argparse
 import ctypes as ct
 from ctypes.util import find_library
 from pathlib import Path
-import re
 
 import numpy as np
 from scipy.sparse.linalg import LinearOperator, eigsh
-from pyabacus.ModuleNAO import RadialCollection
-from pyabacus.io.stru import read_stru
+from abacus_io import cell_geometry, load_orbitals, read_charge_mesh, read_gamma_wavefunctions, read_input, read_stru
 
 from lr.domain import GridDomain, collective_roots
 from lr.parallel import get_comm, lowest_roots_mpi, root_call
-
-
-def read_input(path):
-    fields = [line.partition("#")[0].split() for line in path.read_text().splitlines()]
-    return {row[0].lower(): row[1] for row in fields if len(row) >= 2}
-
-
-def read_gamma_wavefunctions(path):
-    lines = path.read_text().splitlines()
-    nbands = int(next(row.split()[0] for row in lines if "(number of bands)" in row))
-    nao = int(next(row.split()[0] for row in lines if "(number of orbitals)" in row))
-    energies = np.array([float(row.split()[0]) for row in lines if "(Ry)" in row])
-    occupations = np.array([float(row.split()[0]) for row in lines if "(Occupations)" in row])
-    coefficients = np.array([float(x) for row in lines if "#" not in row and "(" not in row for x in row.split()])
-    if energies.size != nbands or occupations.size != nbands:
-        raise ValueError(f"Incomplete band energies or occupations in {path}")
-    return coefficients.reshape(nbands, nao).T, energies, occupations
 
 
 def lda_kernel(density, libxc_path):
@@ -73,22 +54,11 @@ def run(repo, work, libxc_path, *, comm=None, distributed=False):
             or inp["lr_target_spin"] != "singlet" or int(inp["nocc"]) != -1):
         raise ValueError("Use the real Gamma water singlet example with xc_kernel rpa or lda and the full occupied window")
     structure = read_stru(work / "STRU")
-    unit = structure["lat"]["const"]
-    lattice = np.array(structure["lat"]["vec"]) * unit
-    sites = np.array([atom["coord"] for element in structure["species"] for atom in element["atom"]])
-    if structure["coord_type"] != "Cartesian":
-        raise ValueError("This example expects ABACUS Cartesian coordinates in units of LATTICE_CONSTANT")
-    species = [i for i, element in enumerate(structure["species"]) for _ in element["atom"]]
-    orbitals = [str(repo / "tests/PP_ORB" / el["orb_file"]) for el in structure["species"]]
-    basis = RadialCollection()
-    basis.build(len(orbitals), orbitals, "o")
-    log = (output / "running_scf.log").read_text()
-    match = re.search(r"FFT grid for charge/potential\s*=\s*\[\s*(\d+),\s*(\d+),\s*(\d+)", log)
-    if not match:
-        raise ValueError("Missing charge-density grid in the ABACUS running log")
-    mesh = tuple(map(int, match.groups()))
+    lattice, sites, species = cell_geometry(structure)
+    basis = load_orbitals([repo / "tests/PP_ORB" / el["orb_file"] for el in structure["species"]])
+    mesh = read_charge_mesh((output / "running_scf.log").read_text())
     domain = GridDomain(mesh, comm if distributed else None)
-    grid = domain.integrator(lattice, sites * unit, species, basis, block_size=int(inp["nb2d"]) or 8)
+    grid = domain.integrator(lattice, sites, species, basis, block_size=int(inp["nb2d"]) or 8)
     c, eps, occupations = read_gamma_wavefunctions(output / "wf_nao.txt")
     nocc = np.count_nonzero(occupations > 1.)
     nvirt = int(inp["nvirt"])

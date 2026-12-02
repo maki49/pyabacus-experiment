@@ -4,12 +4,11 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 
 import numpy as np
-from pyabacus.io.stru import read_stru
+from abacus_io import energies_and_roots, native_tables, read_stru
 
 from lr.lda_force import BOHR_ANG, RY_EV, force_components
 from lr.parallel import get_comm, root_call
@@ -73,41 +72,6 @@ def generate(repo, base, abacus, step, jobs, nvirt):
 
     with ThreadPoolExecutor(jobs) as pool:
         list(pool.map(displaced, [(i, j, s) for i in range(3) for j in range(3) for s in (1, -1)]))
-
-
-def native_tables(log, label, nat):
-    tables = []
-    for block in log.split('#'+label+'#')[1:]:
-        lines = [line.split()[1:] for line in block.splitlines()[:nat+5]
-                 if re.match(r'\s*[A-Za-z]+\d+\s', line)]
-        if len(lines) != nat:
-            raise ValueError(f'Incomplete {label} table')
-        tables.append(np.array(lines, dtype=float))
-    if not tables:
-        raise ValueError(f'No {label} table found, use test_force 1 for the reference run')
-    return np.array(tables)
-
-
-def energies_and_roots(case, count):
-    log = (case / 'OUT.autotest/running_scf.log').read_text()
-    if '#SCF IS CONVERGED#' not in log:
-        raise ValueError(f'SCF failed in {case}')
-    ground = float(re.findall(r'#TOTAL ENERGY#\s*([-+\d.eE]+)', log)[-1])
-    text = (case / 'case.log').read_text()
-    vals = re.search(r'eigenvalues: \(Ry\)\s*\n([^\n]+)', text).group(1)
-    omega = np.array(vals.split()[:count], dtype=float)
-    transitions = (case / 'OUT.autotest/trans_analysis_singlet_tda.dat').read_text().split('Excitation rate')[-1]
-    # Both H2O roots stay isolated and have one identifiable >90% weight transition.
-    character = [None]*count
-    for row in transitions.splitlines():
-        fields = row.split()
-        if len(fields) == 6 and fields[0].isdigit() and float(fields[4]) > .9:
-            root = int(fields[0])
-            if root < count:
-                character[root] = tuple(map(int, fields[1:3]))
-    if None in character:
-        raise ValueError(f'Ambiguous root assignment in {case}')
-    return ground, omega, character
 
 
 def check(repo, base, libxc, step, *, comm=None):

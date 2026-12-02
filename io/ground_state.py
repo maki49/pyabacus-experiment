@@ -1,0 +1,79 @@
+"""Readers for ABACUS LCAO ground states, orbitals and pseudopotentials."""
+from pathlib import Path
+import re
+from xml.etree import ElementTree
+
+import numpy as np
+from pyabacus.ModuleNAO import RadialCollection
+from pyabacus.io.stru import read_stru
+
+
+def read_input(path):
+    fields = [line.partition("#")[0].split() for line in path.read_text().splitlines()]
+    return {row[0].lower(): row[1] for row in fields if len(row) >= 2}
+
+
+def read_gamma_wavefunctions(path):
+    lines = path.read_text().splitlines()
+    nbands = int(next(row.split()[0] for row in lines if "(number of bands)" in row))
+    nao = int(next(row.split()[0] for row in lines if "(number of orbitals)" in row))
+    energies = np.array([float(row.split()[0]) for row in lines if "(Ry)" in row])
+    occupations = np.array([float(row.split()[0]) for row in lines if "(Occupations)" in row])
+    coefficients = np.array([float(x) for row in lines if "#" not in row and "(" not in row for x in row.split()])
+    if energies.size != nbands or occupations.size != nbands:
+        raise ValueError(f"Incomplete band energies or occupations in {path}")
+    return coefficients.reshape(nbands, nao).T, energies, occupations
+
+
+def read_k_wavefunctions(path):
+    bands = re.split(r"^\s*\d+ \(band\)\s*$", path.read_text(), flags=re.M)
+    nao = int(re.search(r"(\d+) \(number of orbitals\)", bands[0])[1])
+    coeff, energy, occ = [], [], []
+    for band in bands[1:]:
+        e, f, data = band.strip().split("\n", 2)
+        energy.append(float(e.split()[0]))
+        occ.append(float(f.split()[0]))
+        pairs = np.asarray(data.split(), float).reshape(nao, 2)
+        coeff.append(pairs[:, 0] + 1j*pairs[:, 1])
+    return np.asarray(coeff).T, np.array(energy), np.array(occ)
+
+
+def cell_geometry(structure):
+    """Return row lattice vectors and positions in Bohr, and atom-to-species indices."""
+    scale = structure["lat"]["const"]
+    lattice = np.array(structure["lat"]["vec"]) * scale
+    species = [it for it, el in enumerate(structure["species"]) for _ in el["atom"]]
+    xyz = np.array([a["coord"] for el in structure["species"] for a in el["atom"]])
+    kind = structure["coord_type"].lower()
+    if kind == "direct":
+        xyz = xyz @ lattice
+    elif kind == "cartesian":
+        xyz = xyz * scale
+    else:
+        raise ValueError(f"Unsupported STRU coordinate type {kind}")
+    return lattice, xyz, species
+
+
+def load_orbitals(paths):
+    basis = RadialCollection()
+    files = [str(path) for path in paths]
+    basis.build(len(files), files, "o")
+    return basis
+
+
+def read_upf_header(path):
+    with Path(path).open("rb") as stream:
+        try:
+            for _, node in ElementTree.iterparse(stream, events=("start",)):
+                if node.tag == "PP_HEADER":
+                    return dict(node.attrib)
+        except ElementTree.ParseError as exc:
+            raise ValueError(f"Invalid UPF header in {path}") from exc
+    raise ValueError(f"Missing PP_HEADER in {path}")
+
+
+def read_charge_mesh(log):
+    match = re.search(r"FFT grid for charge/potential\s*=\s*\[\s*(\d+),\s*(\d+),\s*(\d+)", log)
+    if not match:
+        raise ValueError("Missing charge-density grid in the ABACUS running log")
+    return tuple(map(int, match.groups()))

@@ -1,18 +1,15 @@
 """Real-Gamma closed-shell HSE06 TDA Z-vector forces from ground-state orbitals and UPFs."""
 import argparse
 from pathlib import Path
-from xml.etree.ElementTree import iterparse
 
 import numpy as np
 from scipy.linalg import eigh, solve
-from pyabacus.ModuleNAO import RadialCollection
-from pyabacus.io.stru import read_stru
+from abacus_io import load_orbitals, read_gamma_wavefunctions, read_stru, read_upf_header
 
 from lr.hybrid_tda import WaterTDA, hse_coefficients
 from lr.domain import collective_roots, collective_z
 from lr.parallel import get_comm, map_tasks, root_call
 from lr.lda_force import BOHR_ANG, RY_EV, ForceResult, ion_force, grid_derivatives
-from lr_tda_hartree import read_gamma_wavefunctions
 
 
 class SemilocalForce:
@@ -88,15 +85,13 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
     upf = [str(work / system.input['pseudo_dir'] / s['pp_file']) for s in stru['species']]
     charges = []
     for path in upf:
-        with open(path, 'rb') as stream:
-            head = next(el.attrib for _, el in iterparse(stream, events=('start',)) if el.tag == 'PP_HEADER')
+        head = read_upf_header(path)
         if head.get('pseudo_type') != 'NC':
             raise ValueError('The reference force supports norm-conserving, core-free UPF2 files')
         charges.append(float(head['z_valence']))
 
     domain = system.domain
-    basis = RadialCollection()
-    basis.build(len(system.orbital_files), system.orbital_files, 'o')
+    basis = load_orbitals(system.orbital_files)
     overlap, ds, dt, dvnl, offsets = grid_derivatives(
         comm, distributed, grid, basis, upf, system.lattice, system.positions, system.species)
     cr, cc = domain.ao_axes(grid, c)

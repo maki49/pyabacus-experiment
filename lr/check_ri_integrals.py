@@ -55,7 +55,7 @@ def check_derivative(name, central, analytic, plus, minus, delta, step, relative
 
 
 def check(work, digits, step, device, orbital_dir):
-    from pyabacus.ModuleRI import generate_ri_integrals
+    from pyabacus.ModuleRI import RIIntegrator
 
     lattice, positions, species, orbitals, auxiliary, output, info = reference_case(work, orbital_dir)
     kernel = info["dft_functional"].lower()
@@ -71,10 +71,8 @@ def check(work, digits, step, device, orbital_dir):
     print(f"{kernel.upper()} native files {output}, LibRI {device}", flush=True)
     cs_file, vs_file = read_ri_blocks(output, len(species))
 
-    def generate(pos, derivatives):
-        return generate_ri_integrals(lattice, pos, species, orbitals, derivatives=derivatives, **settings)
-
-    cs, vs, dcs, dvs = generate(positions, True)
+    fit = RIIntegrator(lattice, species, orbitals, **settings)
+    cs, vs, dcs, dvs = fit.compute(positions)
     check_files(cs_file, cs, "C", digits=digits)
     check_files(vs_file, vs, "V", digits=digits)
     counts = [cs_file[i, i, (0, 0, 0)].shape[1] for i in range(len(species))]
@@ -90,8 +88,8 @@ def check(work, digits, step, device, orbital_dir):
     np.testing.assert_allclose(h, h_ref, rtol=0, atol=1e-7 if digits == 17 else 5e-5)
     delta = rng.normal(size=positions.shape)
     delta /= np.max(abs(delta))
-    c_plus, v_plus, _, _ = generate(positions + step*delta, False)
-    c_minus, v_minus, _, _ = generate(positions - step*delta, False)
+    c_plus, v_plus, _, _ = fit.compute(positions + step*delta, derivatives=False)
+    c_minus, v_minus, _, _ = fit.compute(positions - step*delta, derivatives=False)
     ex_mem.set_derivatives(dcs, dvs)
     def perturbed_exchange(c, v, offset):
         return RIExchange(lattice, positions + offset*delta, counts, c, v, device=device, **screening)

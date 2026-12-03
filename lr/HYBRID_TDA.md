@@ -58,7 +58,7 @@ energy_ry, amplitudes, residual_ry = system.solve(nroots=2)
 
 实际运行的两套 `ksdft` 输出目录均无 `Cs`、`Vs` 或 `Excitation*`。对照另一目录中独立运行的原生 `ks-lr`，HF 最低两根为 $0.747290085734$ 和 $0.917584156784$ Ry，最大差 $2.93\times10^{-10}$ Ry。HSE06 为 $0.630899326010$ 和 $0.782733246598$ Ry，最大差 $6.28\times10^{-10}$ Ry。分别请求 1、2、8 根均已验证，全部八根最大误差与下表的内存路线一致。本机基态保存在 `/tmp/pyabacus-native-hybrid-1201/{hf_ks,hse_ks}`。
 
-若 STRU 给出 `ABFS_ORBITAL`，两个校验脚本都会把各物种的外部辅助轨道交给原生拟合器，与同原子 PCA 基合并。ABACUS 从**算例工作目录**解析该段的相对路径，绝对路径原样使用。实测在 HF 水算例追加 H 的 `H_gga_6au_60Ry_1s.orb`（相对路径）与 O 的 `O_gga_6au_60Ry_1s1p.orb`（绝对路径），H 的辅助维数从 15 增至 16。内存计算对原生 8 根最大误差 $2.203\times10^{-9}$ Ry，对 64 个矩阵元最大误差 $2.432\times10^{-9}$ Ry。独立的积分和方向导数检查可用 `python lr/check_ri_integrals.py "$run_dir/hf"` 复跑，17 位导出加 `--digits 17`。
+若 STRU 给出 `ABFS_ORBITAL`，两个校验脚本都会把各物种的外部辅助轨道交给原生拟合器，与同原子 PCA 基合并。ABACUS 从**算例工作目录**解析该段的相对路径，绝对路径原样使用。实测在 HF 水算例追加 H 的 `H_gga_6au_60Ry_1s.orb`（相对路径）与 O 的 `O_gga_6au_60Ry_1s1p.orb`（绝对路径），H 的辅助维数从 15 增至 16。内存计算对原生 8 根最大误差 $2.203\times10^{-9}$ Ry，对 64 个矩阵元最大误差 $2.432\times10^{-9}$ Ry。独立的积分和方向导数检查可用 `python lr/check_ri_integrals.py "$run_dir/hf"` 复跑，17 位导出加 `--digits 17`。 该检查用同一个 `pyabacus.ModuleRI.RIIntegrator` 拟合中心构型和正负位移，只在中心构型请求解析导数。固定晶胞的多个离子步可按同一方式复用径向表。
 
 HSE 的半局域核当前由价电子密度构造。脚本在读取 UPF 头时检查每种元素的 `core_correction`，遇到 NLCC 或无法确认该标志时终止，并给出相关赝势路径。仅比较 $C,V$ 及其导数的 `check_ri_integrals.py` 可用于带 NLCC 的算例，这些拟合积分只依赖轨道与几何。
 

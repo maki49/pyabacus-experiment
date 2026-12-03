@@ -79,7 +79,7 @@ def run(repo, work, libxc_path, *, comm=None, distributed=False):
     fxc = None
     if kernel == "lda":
         row, col = domain.ao_axes(grid, occ)
-        rho0 = grid.density(2 * row @ col.T)
+        rho0 = grid.density(2 * row @ col.T, symmetric=True)
         ne_grid = grid.grid_weight * domain.sum(rho0.sum())
         if comm.rank == 0:
             print(f"Grid-integrated ground-state density before normalization: {ne_grid:.10f}")

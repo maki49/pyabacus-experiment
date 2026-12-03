@@ -146,7 +146,7 @@ class WaterTDA:
         self.omega = float(inp["exx_erfc_omega"]) if self.kernel == "hse" else 0.
         if self.kernel == "hse":
             row, col = self.domain.ao_axes(self.grid, self.occ)
-            rho = self.grid.density(2*row @ col.T)
+            rho = self.grid.density(2*row @ col.T, symmetric=True)
             rho *= occupations.sum() / (self.domain.sum(rho.sum())*self.grid.grid_weight)
             self.grad0 = self.gradient(self.domain.fftn(rho))
             sigma = np.sum(self.grad0**2, axis=-1)

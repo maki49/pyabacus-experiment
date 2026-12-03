@@ -31,14 +31,20 @@ class TwoCenter:
         self.s, self.t, self.b = (ModuleNAO.TwoCenterIntegrator() for _ in range(3))
         for table, ket, op in [(self.s, basis, "S"), (self.t, basis, "T"), (self.b, self.beta, "S")]:
             table.tabulate(basis, ket, op, nr, 2*rmax)
-        self.orbitals = []
-        for it in range(len(upf)):
-            orbitals = []
-            for l in range(basis.lmax(it)+1):
-                for z in range(basis.nzeta(it, l)):
-                    for m in range(2*l+1):
-                        orbitals.append((it, l, z, (m+1)//2 if m % 2 else -(m//2)))
-            self.orbitals.append(orbitals)
+        self.orbitals = [basis.orbital_indices(it) for it in range(basis.ntype)]
+        self.projector_channels = [self.beta.orbital_indices(it) for it in range(self.beta.ntype)]
+
+
+def image_phases(lattice, delta, reach, kpoints):
+    neighbors = list(translations(lattice, delta, reach))
+    shifts = np.asarray([shift for shift, _ in neighbors]).reshape(-1, 3)
+    displacements = np.asarray([r for _, r in neighbors], dtype=float).reshape(-1, 3)
+    return displacements, np.exp(2j*np.pi*(kpoints @ shifts.T))
+
+
+def bloch_block(table, bra, ket, displacements, phases):
+    values, gradients = table.calculate_batch(bra, ket, displacements, cal_grad=True)
+    return np.einsum("kr,rij->kij", phases, values), np.einsum("kr,rija->kaij", phases, gradients)
 
 
 class BlochIntegrals:
@@ -62,22 +68,16 @@ class BlochIntegrals:
             self.projectors.append((b, db, np.array(info.coupling)))
             for i, it in enumerate(species):
                 delta = sites[j] - sites[i]
+                bra = tables.orbitals[it]
+                ket = tables.orbitals[jt]
+                u, v = self.slices[i], self.slices[j]
                 reach = tables.basis.rcut_max(it) + tables.basis.rcut_max(jt)
-                for R, r in translations(lattice, delta, reach):
-                    phase = np.exp(2j*np.pi*(kpoints @ R))
-                    for u, left in enumerate(tables.orbitals[it], offsets[i]):
-                        for v, right in enumerate(tables.orbitals[jt], offsets[j]):
-                            for table, val, deriv in [(tables.s, self.s, self.ds), (tables.t, self.t, self.dt)]:
-                                value, grad = table.calculate(*left, *right, r, True)
-                                val[:, u, v] += phase * value[0]
-                                deriv[:, :, u, v] += phase[:, None] * grad
+                r, phase = image_phases(lattice, delta, reach, kpoints)
+                self.s[:, u, v], self.ds[:, :, u, v] = bloch_block(tables.s, bra, ket, r, phase)
+                self.t[:, u, v], self.dt[:, :, u, v] = bloch_block(tables.t, bra, ket, r, phase)
                 reach = tables.basis.rcut_max(it) + tables.beta.rcut_max(jt)
-                for R, r in translations(lattice, delta, reach):
-                    phase = np.exp(2j*np.pi*(kpoints @ R))
-                    for u, left in enumerate(tables.orbitals[it], offsets[i]):
-                        value, *grad = tables.b.snap(*left, jt, r, True)
-                        b[:, u] += phase[:, None] * value
-                        db[:, :, u] += phase[:, None, None] * np.asarray(grad)
+                r, phase = image_phases(lattice, delta, reach, kpoints)
+                b[:, u], db[:, :, u] = bloch_block(tables.b, bra, tables.projector_channels[jt], r, phase)
 
     def derivative(self, k, K, atom, axis):
         """Return moving dS, moving d(T+Vnl), and the fixed-AO displacement of Vnl."""

@@ -53,15 +53,8 @@ def two_center_derivatives(basis, projectors, lattice, sites, species, layout, r
     overlap_integral.tabulate(basis, basis, 'S', nr, cutoff)
     kinetic_integral.tabulate(basis, basis, 'T', nr, cutoff)
     beta_integral.tabulate(basis, beta, 'S', nr, cutoff)
-    channels = []
-    for it in species:
-        atom = []
-        for l in range(basis.lmax(it) + 1):
-            for z in range(basis.nzeta(it, l)):
-                for m_index in range(2*l + 1):
-                    m = (m_index + 1)//2 if m_index % 2 else -(m_index//2)
-                    atom.append((it, l, z, m))
-        channels.append(atom)
+    channels = [basis.orbital_indices(it) for it in species]
+    beta_channels = [beta.orbital_indices(it) for it in range(beta.ntype)]
     offsets = np.cumsum([0, *map(len, channels)])
     if rows is None and cols is None:
         rows = cols = np.arange(offsets[-1])
@@ -74,26 +67,33 @@ def two_center_derivatives(basis, projectors, lattice, sites, species, layout, r
     dvnl = np.zeros_like(ds)
 
     def local_channels(indices):
-        result = [[] for _ in species]
-        for local, global_ao in enumerate(indices):
-            atom = np.searchsorted(offsets, global_ao, side="right") - 1
-            result[atom].append((local, channels[atom][global_ao-offsets[atom]]))
+        result = []
+        for i, orbitals in enumerate(channels):
+            local = np.flatnonzero((offsets[i] <= indices) & (indices < offsets[i+1]))
+            result.append((local, orbitals[indices[local]-offsets[i]]))
         return result
 
     row_channels = local_channels(rows)
     col_channels = local_channels(cols)
+    images = {}
     for block in layout:
         i, j, translation = block[:3]
-        separation = sites[j] + np.asarray(translation) @ lattice - sites[i]
-        for u, left in row_channels[i]:
-            for v, right in col_channels[j]:
-                value, grad_s = overlap_integral.calculate(*left, *right, separation, True)
-                _, grad_t = kinetic_integral.calculate(*left, *right, separation, True)
-                overlap[u, v] += value[0]
-                ds[i, :, u, v] -= grad_s
-                ds[j, :, u, v] += grad_s
-                dt[i, :, u, v] -= grad_t
-                dt[j, :, u, v] += grad_t
+        images.setdefault((i, j), []).append(translation)
+    for (i, j), shifts in images.items():
+        u, bra = row_channels[i]
+        v, ket = col_channels[j]
+        if not len(u) or not len(v):
+            continue
+        block = np.ix_(u, v)
+        displacement = sites[j] + np.asarray(shifts) @ lattice - sites[i]
+        values, grad_s = overlap_integral.calculate_batch(bra, ket, displacement, cal_grad=True)
+        overlap[block] += values.sum(axis=0)
+        if i != j:
+            _, grad_t = kinetic_integral.calculate_batch(bra, ket, displacement, cal_grad=True)
+            for derivative, tensor in ((grad_s, ds), (grad_t, dt)):
+                gradient = derivative.sum(axis=0).transpose(2, 0, 1)
+                tensor[i][:, u[:, None], v] -= gradient
+                tensor[j][:, u[:, None], v] += gradient
     # B_mu,m = sum_R <mu,0|beta_m,R>. Each KB centre contributes B D B^T.
     reciprocal_norm = np.linalg.norm(np.linalg.inv(lattice), axis=0)
     fractional = sites @ np.linalg.inv(lattice)
@@ -106,22 +106,23 @@ def two_center_derivatives(basis, projectors, lattice, sites, species, layout, r
         nch = len(data.snap_channels)
         b = np.zeros((len(axes), nch))
         db = np.zeros((len(sites), 3, len(axes), nch))
-        for i, orbitals in enumerate(projector_channels):
+        for i, (u, orbitals) in enumerate(projector_channels):
+            if not len(u) or not nch:
+                continue
             reach = basis.rcut_max(species[i]) + beta.rcut_max(it)
             frac = fractional[j] - fractional[i]
             lower = np.ceil(-frac-reach*reciprocal_norm).astype(int)
             upper = np.floor(-frac+reach*reciprocal_norm).astype(int)
             translations = np.stack(np.meshgrid(*(np.arange(lo, hi+1) for lo, hi in zip(lower, upper)),
                                                  indexing='ij'), axis=-1).reshape(-1, 3)
-            for separation in (frac+translations) @ lattice:
-                if np.linalg.norm(separation) > reach:
-                    continue
-                for u, orbital in orbitals:
-                    value, *grad = beta_integral.snap(*orbital, it, separation, True)
-                    b[u] += value
-                    if i != j:
-                        db[i, :, u] -= grad
-                        db[j, :, u] += grad
+            displacement = (frac+translations) @ lattice
+            displacement = displacement[np.linalg.norm(displacement, axis=1) <= reach]
+            values, gradients = beta_integral.calculate_batch(orbitals, beta_channels[it], displacement, cal_grad=True)
+            b[u] += values.sum(axis=0)
+            if i != j:
+                gradient = gradients.sum(axis=0).transpose(2, 0, 1)
+                db[i][:, u] -= gradient
+                db[j][:, u] += gradient
         def derivative(left, right):
             return np.einsum('avim,mn,jn->avij', db[:, :, left], data.coupling, b[right], optimize=True)
         left = derivative(row, col)
@@ -204,7 +205,7 @@ def force_components(repo, work, libxc=None, *, check_two_center=False, comm=Non
     nv = nmo - nocc
     cr, cc = domain.ao_axes(grid, c)
     gs_dm = (cr * occ) @ cc.T
-    rho_dm = grid.density(gs_dm)
+    rho_dm = grid.density(gs_dm, symmetric=True)
     rho0 = rho_dm * (occ.sum() / (grid.grid_weight * domain.sum(rho_dm.sum())))
     vxc, fxc, gxc = derivatives_lda(rho0, libxc)
     miller = domain.miller()
@@ -278,13 +279,13 @@ def force_components(repo, work, libxc=None, *, check_two_center=False, comm=Non
         d[:nocc, nocc:] = x/2
         d[nocc:, :nocc] = x.T/2
         dm_trans = cr @ d @ cc.T
-        rho_trans = grid.density(dm_trans)
+        rho_trans = grid.density(dm_trans, symmetric=True)
         b_trans = 4*kernel(rho_trans)
         b_third = 4*gxc*rho_trans**2
         g_trans = mo(b_trans) @ d
 
         def orbital_gradient(t_rel):
-            kh = kernel(grid.density(cr @ t_rel @ cc.T))
+            kh = kernel(grid.density(cr @ t_rel @ cc.T, symmetric=True))
             gradient = 2*(eps[:, None]*t_rel + mo(kh+b_third)*occ + g_trans)
             return gradient, kh
 
@@ -311,7 +312,7 @@ def force_components(repo, work, libxc=None, *, check_two_center=False, comm=Non
         dm_rel = cr @ t @ cc.T
         transition = basis_force(b_trans, dm_trans)
         third_derivative = basis_force(b_third, gs_dm)
-        core_force = ionic.force(grid.density(dm_rel)) - domain.sum(np.einsum('auij,ij->au', dcore, dm_rel))
+        core_force = ionic.force(grid.density(dm_rel, symmetric=True)) - domain.sum(np.einsum('auij,ij->au', dcore, dm_rel))
         relaxed = core_force + basis_force(vgs, dm_rel) + basis_force(kh, gs_dm)
         # C' = C U with U + U^T = -C^T S' C leaves the metric multiplier below.
         edm = cr @ ((g+g.T)/4) @ cc.T

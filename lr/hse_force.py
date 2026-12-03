@@ -99,7 +99,7 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
     dcore = dt+dvnl
     alpha = system.alpha
     gs_dm = (cr*occ)@cc.T
-    rho_raw = grid.density(gs_dm)
+    rho_raw = grid.density(gs_dm, symmetric=True)
     rho = rho_raw * (occ.sum()/(grid.grid_weight*domain.sum(rho_raw.sum())))
     local = SemilocalForce(system, rho, libxc)
     ionic = LocalIonicPotential(system.lattice, system.positions, system.species, domain.mesh, upf,
@@ -179,7 +179,7 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
 
         def orbital_gradient(rel):
             dm = cr@rel@cc.T
-            vh = local.gs_response(grid.density(dm))
+            vh = local.gs_response(grid.density(dm, symmetric=True))
             fock = alpha/2 * mo_exchange(dm)
             g = 2*(eps[:, None]*rel + (mo(vh+b_third)+fock)*occ + g_trans)
             return g, vh
@@ -206,7 +206,7 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
         terms = {
             'transition': basis_force(b_trans, cr @ ((p+p.T)/2) @ cc.T),
             'third_derivative': basis_force(b_third, gs_dm),
-            'relaxed': frozen_force(dm, grid.density(dm)) + basis_force(local.gs_potential, dm) + basis_force(vh, gs_dm),
+            'relaxed': frozen_force(dm, grid.density(dm, symmetric=True)) + basis_force(local.gs_potential, dm) + basis_force(vh, gs_dm),
             'overlap': domain.sum(np.einsum('axij,ij->ax', ds, edm)),
             'exchange_transition': alpha*exx.exchange_force(dm_x, dm_x),
             'exchange_relaxed': alpha/2*exx.exchange_force(dm, gs_dm),

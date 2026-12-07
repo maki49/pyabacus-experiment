@@ -14,10 +14,10 @@ from abacus_io import (cell_geometry, load_orbitals, read_charge_mesh, read_gamm
                        read_input, read_stru, read_upf_header)
 
 
-def hse_coefficients(rho, sigma, alpha, omega, libxc, order, density_threshold):
-    """Unpolarized HSE06 derivatives at the supplied rho and sigma, in Hartree."""
+def _gga_coefficients(rho, sigma, functional, parameters, libxc, order, density_threshold):
+    """Unpolarized Libxc GGA derivatives at the supplied rho and sigma, in Hartree."""
     if order not in (1, 2, 3):
-        raise ValueError("HSE06 derivative order must be 1, 2 or 3")
+        raise ValueError("GGA derivative order must be 1, 2 or 3")
     lib = ct.CDLL(str(libxc or find_library("xc") or "libxc.so"))
     array = np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")
     lib.xc_func_alloc.restype = ct.c_void_p
@@ -38,13 +38,13 @@ def hse_coefficients(rho, sigma, alpha, omega, libxc, order, density_threshold):
         raise MemoryError("Libxc functional allocation failed")
     outputs = [np.empty_like(rho) for _ in range((2, 5, 9)[order-1])]
     try:
-        if lib.xc_func_init(func, 428, 1) != 0:  # XC_HYB_GGA_XC_HSE06, XC_UNPOLARIZED
-            raise RuntimeError("Libxc HSE06 initialization failed")
+        if lib.xc_func_init(func, functional, 1) != 0:
+            raise RuntimeError(f"Libxc failed to initialize functional {functional}")
         try:
-            if lib.xc_func_info_get_n_ext_params(lib.xc_func_get_info(func)) != 3:
-                raise RuntimeError("The HSE06 functional must expose the ABACUS alpha and two omega parameters")
-            parameters = np.array([alpha, omega, omega])
-            lib.xc_func_set_ext_params(func, parameters)
+            if parameters is not None:
+                if lib.xc_func_info_get_n_ext_params(lib.xc_func_get_info(func)) != len(parameters):
+                    raise RuntimeError("Unexpected Libxc external parameter count")
+                lib.xc_func_set_ext_params(func, parameters)
             lib.xc_func_set_dens_threshold(func, density_threshold)
             lib.xc_gga_vxc(func, rho.size, rho, sigma, *outputs[:2])
             if order >= 2:
@@ -60,6 +60,17 @@ def hse_coefficients(rho, sigma, alpha, omega, libxc, order, density_threshold):
     return outputs
 
 
+def hse_coefficients(rho, sigma, alpha, omega, libxc, order, density_threshold):
+    return _gga_coefficients(rho, sigma, 428, np.array([alpha, omega, omega]), libxc, order, density_threshold)
+
+
+def pbe_derivatives(rho, sigma, libxc):
+    """PBE exchange and correlation with the unpolarized LR density threshold."""
+    x = _gga_coefficients(rho, sigma, 101, None, libxc, 2, 1e-14)
+    c = _gga_coefficients(rho, sigma, 130, None, libxc, 2, 1e-14)
+    return tuple(left+right for left, right in zip(x[1:], c[1:]))
+
+
 def hse_derivatives(rho, sigma, alpha, omega, libxc):
     """ABACUS LR: evaluate HSE06 response coefficients at the regularized sigma."""
     _, vs, rr, rs, ss = hse_coefficients(rho, np.maximum(sigma, 1e-6),
@@ -70,12 +81,12 @@ def hse_derivatives(rho, sigma, alpha, omega, libxc):
 
 
 def require_core_free_pseudo(path):
-    """The local HSE response currently uses only the valence ground-state density."""
+    """Local XC response uses the valence ground-state density."""
     flag = read_upf_header(path).get("core_correction", "").strip().lower()
     if flag in ("f", "false", ".false.", "0"):
         return
     if flag in ("t", "true", ".true.", "1"):
-        raise ValueError(f"HSE with NLCC requires the core density for fxc: {path}")
+        raise ValueError(f"NLCC response requires the core density for fxc: {path}")
     raise ValueError(f"Cannot verify the core_correction flag in the UPF header: {path}")
 
 

@@ -1,20 +1,8 @@
 """Two-center tables and Bloch sums in the cell phase convention of ABACUS."""
-from itertools import product
-
 import numpy as np
 from pyabacus import ModuleBase, ModuleNAO
 
-
-def translations(lattice, delta, reach):
-    inverse = np.linalg.inv(lattice)
-    frac = delta @ inverse
-    ext = reach * np.linalg.norm(inverse, axis=0)
-    lo = np.ceil(-frac - ext - 1e-12).astype(int)
-    hi = np.floor(-frac + ext + 1e-12).astype(int)
-    for index in product(*(range(a, b+1) for a, b in zip(lo, hi))):
-        r = delta + index @ lattice
-        if np.linalg.norm(r) <= reach:
-            yield index, r
+from bloch import image_phases, translations
 
 
 class TwoCenter:
@@ -33,13 +21,6 @@ class TwoCenter:
             table.tabulate(basis, ket, op, nr, 2*rmax)
         self.orbitals = [basis.orbital_indices(it) for it in range(basis.ntype)]
         self.projector_channels = [self.beta.orbital_indices(it) for it in range(self.beta.ntype)]
-
-
-def image_phases(lattice, delta, reach, kpoints):
-    neighbors = list(translations(lattice, delta, reach))
-    shifts = np.asarray([shift for shift, _ in neighbors]).reshape(-1, 3)
-    displacements = np.asarray([r for _, r in neighbors], dtype=float).reshape(-1, 3)
-    return displacements, np.exp(2j*np.pi*(kpoints @ shifts.T))
 
 
 def bloch_block(table, bra, ket, displacements, phases):

@@ -4,6 +4,7 @@
 
 | 入口 | 用途 |
 |---|---|
+| [有限 $q$ 的 LR-TDA 与激子特征标](lr/FINITE_Q_TDA.md) | 从一份基态计算 $k\to[k+q]$ 单重态，直接将复振幅和轨道交给 stateid 分析 $q$ 小群。含 LiF 算例与原生超胞对照。 |
 | [pylri](pylri/README.md) | 原生 LibRI 的实数 $\Gamma$ 点交换收缩。固定几何保存 $C,V$，每次传入有向 AO 跃迁密度，返回带符号的交换响应。 |
 | [Si 原胞多 $k$ 点 LR-TDA](lr/SI_MULTIK_TDA.md) | 逐 rank 与原生 $h(R)$ 的二维块循环分布和矩阵值对照，独立复算 24 个单重态 RPA 激发能。 |
 | [HF 与 HSE06 TDA](lr/HYBRID_TDA.md) | 用同一 H₂O 基态对照原生激发能和完整 TDA 矩阵，可读取 ABACUS 导出的积分，也可用 pyabacus 在内存生成。 |

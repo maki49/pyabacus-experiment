@@ -1,4 +1,4 @@
-"""Real x slabs, reciprocal y slabs, and collective Gamma response operators."""
+"""Real x slabs, reciprocal y slabs, and collective response operators."""
 from math import isqrt
 from operator import index
 
@@ -150,19 +150,37 @@ def collective_solver(comm, action, solve):
     return root_call(comm, driver)
 
 
-def collective_roots(comm, action, n, k, tol):
+def dense_roots(matrix, k):
+    if np.iscomplexobj(matrix) and not np.allclose(matrix, matrix.conj().T, rtol=1e-9, atol=1e-10):
+        raise ValueError("The complex TDA matrix is not Hermitian")
+    roots, vec = np.linalg.eigh(matrix)
+    roots, vec = roots[:k], vec[:, :k]
+    return roots, vec, np.linalg.norm(matrix @ vec-vec*roots, axis=0)
+
+
+def collective_roots(comm, action, n, k, tol, *, dtype=float):
     k = index(k)
     if not 1 <= k <= n or not np.isfinite(tol) or tol <= 0:
         raise ValueError('Invalid root count or eigensolver tolerance')
 
     def solve(apply):
-        if k == n:
-            eye = np.eye(n)
-            roots, vec = np.linalg.eigh(np.column_stack([apply(v) for v in eye]))
-        else:
-            op = LinearOperator((n, n), matvec=apply, dtype=float)
-            roots, vec = eigsh(op, k=k, which='SA', tol=tol, v0=np.arange(1., n+1))
-        residual = [np.linalg.norm(apply(v)-w*v) for w, v in zip(roots, vec.T)]
+        is_complex = np.issubdtype(dtype, np.complexfloating)
+        if k == n or (is_complex and (k == n-1 or n <= min(64, 5*k))):
+            eye = np.eye(n, dtype=dtype)
+            matrix = np.column_stack([apply(v) for v in eye])
+            return dense_roots(matrix, k)
+        op = LinearOperator((n, n), matvec=apply, dtype=dtype)
+        roots, vec = eigsh(op, k=k, which='SA', tol=tol, v0=np.arange(1., n+1))
+        order = np.argsort(roots)
+        roots, vec = roots[order], vec[:, order]
+        if is_complex:
+            # Complex ARPACK can return nonorthogonal partners of a degenerate root.
+            vec, _ = np.linalg.qr(vec)
+        applied = np.column_stack([apply(v) for v in vec.T])
+        if is_complex:
+            roots, rotation = np.linalg.eigh(vec.conj().T @ applied)
+            vec, applied = vec @ rotation, applied @ rotation
+        residual = np.linalg.norm(applied-vec*roots, axis=0)
         return roots, vec, np.array(residual)
     return collective_solver(comm, action, solve)
 

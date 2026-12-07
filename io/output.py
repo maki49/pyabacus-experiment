@@ -1,5 +1,7 @@
-"""Readers for ABACUS matrix, force and excitation output."""
+"""ABACUS matrix, force and excitation readers and result archive output."""
+from pathlib import Path
 import re
+from tempfile import NamedTemporaryFile
 
 import numpy as np
 
@@ -78,3 +80,15 @@ def read_cube(path):
         for _ in range(nat):
             next(stream)
         return np.fromstring(stream.read(), sep=" ").reshape(mesh)
+
+
+def save_result(path, result):
+    path = Path(path)
+    stream = NamedTemporaryFile(dir=path.parent, prefix=path.name+".", delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            np.savez_compressed(stream, **result)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)

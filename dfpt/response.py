@@ -4,23 +4,8 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.sparse.linalg import LinearOperator, gmres
 
+from bloch import k_partners
 from .fields import FourierGrid, density_pair, project
-
-
-def k_partners(points, weights, q):
-    weights = np.asarray(weights)
-    result = []
-    for k in points:
-        distance = points - k - q
-        distance -= np.rint(distance)
-        hits = np.flatnonzero(np.max(abs(distance), axis=1) < 3e-8)
-        if len(hits) != 1:
-            raise ValueError(f"The k mesh must contain exactly one partner for k+q={k+q}")
-        result.append(hits[0])
-    result = np.asarray(result)
-    if len(set(result)) != len(points) or not np.allclose(weights, weights[result], atol=1e-10, rtol=0):
-        raise ValueError("Translation by q must permute equally weighted k points")
-    return result
 
 
 @dataclass

@@ -1,12 +1,12 @@
 """Compute the phonons and screened electron–phonon vertex at one wave vector."""
 import argparse
-from fractions import Fraction
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import numpy as np
 from scipy.constants import physical_constants
 
+from abacus_io import save_result
+from bloch import reduced_coordinate
 from .ground import GroundState
 from .phonons import ForceResponse, phonon_modes
 from .response import WaveVector
@@ -52,25 +52,6 @@ def calculate(ground, q, *, tol=1e-9, force_step=1e-3, max_cells=64, frequency_f
                 sternheimer_residual=np.asarray(residuals)[:, 1], dm_residual=np.asarray(residuals)[:, 2],
                 density_residual=np.asarray(residuals)[:, 3],
                 ground_metric_error=ground.metric_error, ground_ks_residual_Ry=ground.ks_error)
-
-
-def save_result(path, result):
-    path = Path(path)
-    stream = NamedTemporaryFile(dir=path.parent, prefix=path.name+".", delete=False)
-    temporary = Path(stream.name)
-    try:
-        with stream:
-            np.savez_compressed(stream, **result)
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def reduced_coordinate(value):
-    try:
-        return float(Fraction(value))
-    except (ValueError, ZeroDivisionError) as exc:
-        raise argparse.ArgumentTypeError("Use a decimal or a fraction such as 1/3") from exc
 
 
 def main():

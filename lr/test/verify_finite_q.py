@@ -6,7 +6,7 @@ import shutil
 import numpy as np
 
 from abacus_io import read_input
-from dfpt.verify_h2 import scf
+from dfpt.test.verify_h2 import H2_EXAMPLE, scf
 from lr.finite_q import FiniteQTDA, PeriodicOrbitals
 
 
@@ -14,7 +14,7 @@ KERNELS = ("rpa", "lda", "pbe", "hf", "hse")
 
 
 def generate(work, abacus, pp_orb, kernel):
-    sample = Path(__file__).resolve().parents[1]/"dfpt/examples/h2"
+    sample = H2_EXAMPLE
     fields = read_input(sample/"INPUT")
     fields.update(pseudo_dir=pp_orb, orbital_dir=pp_orb, cal_force=0,
                   dft_functional="lda" if kernel == "rpa" else kernel)

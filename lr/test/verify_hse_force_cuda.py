@@ -6,7 +6,7 @@ import numpy as np
 
 from lr.hse_force import force_components
 from lr.parallel import get_comm, root_call
-from lr.verify_hse_force import check
+from lr.test.verify_hse_force import check
 from abacus_io import read_input
 
 

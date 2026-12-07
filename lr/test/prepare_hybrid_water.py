@@ -44,10 +44,10 @@ def prepare(repo, directory, functional, write_ri=True, ground_state_only=False,
 
 
 if __name__ == "__main__":
-    if __package__:
-        from .parallel import get_comm, root_call
-    else:
-        from parallel import get_comm, root_call
+    if not __package__:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from lr.parallel import get_comm, root_call
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repo", type=Path)

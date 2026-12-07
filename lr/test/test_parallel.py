@@ -1,4 +1,4 @@
-"""Run with mpiexec -n 2 python -m unittest lr.test_parallel to exercise MPI workers."""
+"""Run with mpiexec -n 2 python -m unittest lr.test.test_parallel to exercise MPI workers."""
 
 import ctypes
 import os

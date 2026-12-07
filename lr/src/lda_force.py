@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 from pyabacus import ModuleBase, ModuleNAO
 from pyabacus.ModuleGint import LocalIonicPotential
-from abacus_io import (cell_geometry, load_orbitals, read_charge_mesh, read_complex_matrix,
+from abacus_io import (cell_geometry, load_orbitals, read_charge_mesh,
                        read_gamma_wavefunctions, read_input, read_stru, read_upf_header)
 from scipy.linalg import eigh, solve
 from electrostatics import derivatives_lda, ion_force
@@ -183,14 +183,8 @@ def load_case(repo, work, check_two_center=False, *, comm=None, distributed=Fals
     ionic = LocalIonicPotential(lattice, sites, species, mesh, projectors, float(fields['ecutrho']),
                                 pseudo_rcut=float(fields['pseudo_rcut']), fft=domain)
     if check_two_center:
-        for i in range(len(sites)):
-            for a, coord in enumerate('xyz'):
-                suffix = f'k1{coord}_ia{i + 1}_nao.txt'
-                for label, computed in [('dt', dt), ('dvnl', dvnl)]:
-                    native = read_complex_matrix(out / (label+suffix), c.shape)
-                    if distributed:
-                        native = native[np.ix_(grid.rows, grid.cols)]
-                    np.testing.assert_allclose(computed[i, a], native, atol=2e-7, rtol=1e-7)
+        from lr.test.water_reference import check_ao_derivatives
+        check_ao_derivatives(out, c.shape, dt, dvnl, grid, distributed)
     ewald = root_call(comm, lambda: ion_force(lattice, sites, np.array(valence)[species]))
     return fields, c, eps, occ, nocc, lattice, mesh, grid, offsets, ds, dcore, ewald, ionic
 

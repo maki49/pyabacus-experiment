@@ -1,6 +1,6 @@
 # H₂O 的独立 HSE06/TDA 解析激发态力
 
-`lr.hse_force.force_components(repo, work, libxc, nvirt=2, nroots=2)` 从一次 HSE06 基态计算返回激发能、Z 方程残差、各根的六项解析力、基态力和总激发态力。生产计算需要原子坐标、数值轨道、UPF、基态波函数及轨道能。局域离子势从 UPF 重建，短程 RI 的 $C,V,\partial C,\partial V$ 在内存生成。已用关闭 `out_mat_dh_vl` 和 `out_ri_cv` 的纯 `ksdft` 计算验证。[解析实现](hse_force.py) · [水分子验收](verify_hse_force.py)
+`lr.hse_force.force_components(repo, work, libxc, nvirt=2, nroots=2)` 从一次 HSE06 基态计算返回激发能、Z 方程残差、各根的六项解析力、基态力和总激发态力。生产计算需要原子坐标、数值轨道、UPF、基态波函数及轨道能。局域离子势从 UPF 重建，短程 RI 的 $C,V,\partial C,\partial V$ 在内存生成。已用关闭 `out_mat_dh_vl` 和 `out_ri_cv` 的纯 `ksdft` 计算验证。[解析实现](src/hse_force.py) · [水分子验收](test/verify_hse_force.py)
 
 ## 运行
 
@@ -13,7 +13,7 @@ abacus_repo=~/abacus/pyabacus-integrals
 abacus_bin=/tmp/abacus-pr8368-follow8439-build/abacus_std_para
 xc_lib=~/soft/libxc-5.2.3-kxc/lib/libxc.so.9
 run_dir=$(mktemp -d)
-.venv/bin/python -m lr.prepare_hybrid_water "$abacus_repo" "$run_dir/ks" hse --force-input
+.venv/bin/python -m lr.test.prepare_hybrid_water "$abacus_repo" "$run_dir/ks" hse --force-input
 (cd "$run_dir/ks" && "$abacus_bin" > case.log)
 .venv/bin/python -m lr.hse_force "$abacus_repo" "$run_dir/ks" \
   --libxc "$xc_lib" --nvirt 2 --nroots 2
@@ -31,11 +31,11 @@ mpiexec -n 2 .venv/bin/python -m lr.hse_force "$abacus_repo" "$run_dir/ks" \
   --libxc "$xc_lib" --nvirt 2 --nroots 2
 ```
 
-默认任务并行模式下，rank 0 计算一次双中心导数并拟合一次短程 $C,V,\partial C,\partial V$，将数组广播到各 rank。随后按占据—空轨道对分配 Z 方程 Hessian 的列，活性窗口对应列复用同一次定向交换收缩构造 TDA 矩阵。rank 0 对角化 TDA 后按根分发 Z 方程和六项力的收缩，基态力只计算一次。每个 rank 上的 Gint 与 LibRI 收缩可以用 OpenMP，FFT 网格、RI 积分和 Hessian 在各 rank 内完整存放。[解析力实现](hse_force.py) · [MPI 调度](parallel.py)
+默认任务并行模式下，rank 0 计算一次双中心导数并拟合一次短程 $C,V,\partial C,\partial V$，将数组广播到各 rank。随后按占据—空轨道对分配 Z 方程 Hessian 的列，活性窗口对应列复用同一次定向交换收缩构造 TDA 矩阵。rank 0 对角化 TDA 后按根分发 Z 方程和六项力的收缩，基态力只计算一次。每个 rank 上的 Gint 与 LibRI 收缩可以用 OpenMP，FFT 网格、RI 积分和 Hessian 在各 rank 内完整存放。[解析力实现](src/hse_force.py) · [MPI 调度](src/parallel.py)
 
 使用 `--distributed` 时，双中心导数、传给 LibRI 的两组密度和返回的交换势均按 AO 行列分块，Z 方程采用 MINRES。局部力收缩后按原子归约。[两种 MPI 模式](../README.md#分布式网格ri-和-ao-矩阵)
 
-在 23 带纯 KS 基态、2 个活性空轨道及 2 个根上，双 rank 各处理 $4\times19$ 个 Hessian 列中的 38 列及 1 个激发根。实际记录到每个 rank 各调用 42 次 `apply_exchange`，分别调用 3、2 次 `exchange_force`，其中 rank 0 多计算一次基态交换力。下表为两根所有原子和 Cartesian 分量的最大绝对差，单位 eV/Å。两种 BLAS 均设为单线程。在两个 rank 的 Gint 和 LibRI 原生并行区内，`omp_get_num_threads()` 均测得与指定 OpenMP 线程数相符的工作组。[串并行对照脚本](verify_mpi.py)
+在 23 带纯 KS 基态、2 个活性空轨道及 2 个根上，双 rank 各处理 $4\times19$ 个 Hessian 列中的 38 列及 1 个激发根。实际记录到每个 rank 各调用 42 次 `apply_exchange`，分别调用 3、2 次 `exchange_force`，其中 rank 0 多计算一次基态交换力。下表为两根所有原子和 Cartesian 分量的最大绝对差，单位 eV/Å。两种 BLAS 均设为单线程。在两个 rank 的 Gint 和 LibRI 原生并行区内，`omp_get_num_threads()` 均测得与指定 OpenMP 线程数相符的工作组。[串并行对照脚本](test/verify_mpi.py)
 
 | MPI rank × 每 rank OpenMP 线程 | 六个分项对 Python 1×1 | 总力对 Python 1×1 | 总力对 ABACUS 解析力 | 总力对 18 个位移有限差分 |
 | --- | ---: | ---: | ---: | ---: |
@@ -93,7 +93,7 @@ abacus_repo=~/abacus/pyabacus-integrals
 abacus_bin=/tmp/abacus-pr8368-follow8439-build/abacus_std_para
 xc_lib=~/soft/libxc-5.2.3-kxc/lib/libxc.so.9
 run_dir=$(mktemp -d)
-.venv/bin/python -m lr.verify_hse_force "$abacus_repo" "$run_dir/water" \
+.venv/bin/python -m lr.test.verify_hse_force "$abacus_repo" "$run_dir/water" \
   --abacus "$abacus_bin" --libxc "$xc_lib" --jobs 3
 ```
 
@@ -117,19 +117,19 @@ run_dir=$(mktemp -d)
 
 Fisherd 的单 GPU、单 MPI 进程参考使用 ABACUS `426a5ac04`（v3.11.0-beta14）、GCC 13、CUDA 12.4、LibRI `da2758c`、LibDDLA 0.0.7 和启用 KXC 的 Libxc 5.2.3。原生中心及全部 18 个位移均使用 `device gpu`、`device_exx gpu`、`ks_solver cusolver`、`out_mat_dh_vl 0` 和 `out_ri_cv 0`，位移半步为 $10^{-5}$ Bohr。水分子仍取 4 个占据和 2 个活性空轨道，Z 方程使用全部 23 个 KS 轨道，电荷格点为 $80^3$。原生 GPU 两根分别为 0.644482049157 和 0.791362657468 Ry。
 
-在有 CUDA Gint 和 CUDA pylri 的 Python 环境中，将 `abacus_gpu` 设为原生 GPU 可执行文件，并沿用上文的 `abacus_repo` 和 `xc_lib`。从目录 `pyabacus-call` 执行下面的命令可生成同一组原生参考，再用同一份 KS 波函数逐项比较两种 Python 后端。验收器还检查 19 个几何各自的 `INPUT.info`，确认原生设备、EXX 设备与对角化器。它会比较每项力、跟踪激发根的跃迁特征，并核对中心有限差分。[GPU 验收入口](verify_hse_force_cuda.py)
+在有 CUDA Gint 和 CUDA pylri 的 Python 环境中，将 `abacus_gpu` 设为原生 GPU 可执行文件，并沿用上文的 `abacus_repo` 和 `xc_lib`。从目录 `pyabacus-call` 执行下面的命令可生成同一组原生参考，再用同一份 KS 波函数逐项比较两种 Python 后端。验收器还检查 19 个几何各自的 `INPUT.info`，确认原生设备、EXX 设备与对角化器。它会比较每项力、跟踪激发根的跃迁特征，并核对中心有限差分。[GPU 验收入口](test/verify_hse_force_cuda.py)
 
 ```bash
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 work="$(mktemp -d)/water"
-python -m lr.verify_hse_force "$abacus_repo" "$work" --abacus "$abacus_gpu" \
+python -m lr.test.verify_hse_force "$abacus_repo" "$work" --abacus "$abacus_gpu" \
   --native-device gpu --references-only --step 1e-5
-python -m lr.verify_hse_force_cuda "$abacus_repo" "$work" --libxc "$xc_lib"
+python -m lr.test.verify_hse_force_cuda "$abacus_repo" "$work" --libxc "$xc_lib"
 ```
 
 可给第二条命令增加 `--ground-state "$ks_work"`，向解析力算法单独提供相同结构的纯 `ksdft` 基态。该路径使用基态结构、赝势与轨道、`INPUT.info`、`running_scf.log` 和 `wf_nao.txt`。独立校验器才读取 `$work` 中的原生激发能、力和位移结果。
 
-Python 的 `device="cuda"` 同时选择原生 Gint 的密度、局域势和 AO 梯度收缩，以及 pylri 对交换势和交换力的 DDLA 收缩。CUPTI 记录到了 `ModuleGint::set_phi_dphi_kernel`、`ModuleGint::phi_dot_dphi_kernel` 和 DDLA 的 `gemm_template_vbatched_{nt,tn,tt}_kernel`。双中心表、RI 的 $C,V,dC,dV$ 拟合、Libxc 的各阶导数、NumPy FFT 与 SciPy 的 TDA 和 Z 求解仍在 CPU 执行。[pylri 设备选取](../pylri/src/exchange.cpp) · [独立 HSE 力](hse_force.py)
+Python 的 `device="cuda"` 同时选择原生 Gint 的密度、局域势和 AO 梯度收缩，以及 pylri 对交换势和交换力的 DDLA 收缩。CUPTI 记录到了 `ModuleGint::set_phi_dphi_kernel`、`ModuleGint::phi_dot_dphi_kernel` 和 DDLA 的 `gemm_template_vbatched_{nt,tn,tt}_kernel`。双中心表、RI 的 $C,V,dC,dV$ 拟合、Libxc 的各阶导数、NumPy FFT 与 SciPy 的 TDA 和 Z 求解仍在 CPU 执行。[pylri 设备选取](../pylri/src/exchange.cpp) · [独立 HSE 力](src/hse_force.py)
 
 原生可执行的 `device` 与 `device_exx` 各自配置。首次对照（Fisherd 作业 2386）使用 GPU 格点和 cuSOLVER，`device_exx` 取默认的 `cpu`。显式指定 `device_exx gpu` 后，KS 的 EXX 工作区选择 GPU。该提交的 LR 计算另建交换工作区，在其中共享已拟合的几何张量，但 `make_lr_workspace` 未传递 LibRI 的 `cal_mode`，新工作区沿用 CPU 默认值。此处适用于原生参考的 LR 交换，独立 Python 直接给其 LR 交换工作区设置设备。[原生 KS 的设备设置](/home/fortneu/abacus/pyabacus-integrals/source/source_lcao/setup_exx.cpp:54) · [原生 LR 工作区](/home/fortneu/abacus/pyabacus-integrals/source/source_lcao/module_ri/exx_workspace.cpp:66)
 
@@ -172,6 +172,6 @@ Fisherd 作业 2418 使用一张 24 GiB RTX 3090、pyabacus `7f9cb248e`、CUDA �
 export MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 args=(hse-force "$abacus_repo" "$ks_work" --device cuda --nvirt 2 --nroots 2 --libxc "$xc_lib")
 ref="$(mktemp -d)/hse-force.npz"
-OMP_NUM_THREADS=1 python -m lr.verify_mpi "${args[@]}" --write-reference "$ref"
-OMP_NUM_THREADS=2 mpiexec -n 2 python -m lr.verify_mpi "${args[@]}" --reference "$ref"
+OMP_NUM_THREADS=1 python -m lr.test.verify_mpi "${args[@]}" --write-reference "$ref"
+OMP_NUM_THREADS=2 mpiexec -n 2 python -m lr.test.verify_mpi "${args[@]}" --reference "$ref"
 ```

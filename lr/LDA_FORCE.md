@@ -1,6 +1,6 @@
 # H₂O 的独立 LDA/TDA 解析激发态力
 
-`lr.lda_force.force_components()` 从一次 LCAO 基态计算出发，在 Python 中解 TDA 和静态 Z 方程。它返回各根的激发能、激发能解析力 $-\partial\Omega/\partial R$ 的四项分解、基态力及总激发态力 $-\partial(E_0+\Omega)/\partial R$。基态力也在 Python 中计算，包含周期离子 Ewald 力。适用范围为实 $\Gamma$ 点、闭壳层整数占据、单重态 TDA、Slater 交换加 PZ81 相关、无 NLCC 的模守恒 UPF2 赝势和固定晶胞。当前用 NumPy/SciPy 显式构造 $N_{ov}\times N_{ov}$ 轨道响应矩阵，适合小体系验算。[解析实现](lda_force.py) · [独立验收](verify_lda_force.py)
+`lr.lda_force.force_components()` 从一次 LCAO 基态计算出发，在 Python 中解 TDA 和静态 Z 方程。它返回各根的激发能、激发能解析力 $-\partial\Omega/\partial R$ 的四项分解、基态力及总激发态力 $-\partial(E_0+\Omega)/\partial R$。基态力也在 Python 中计算，包含周期离子 Ewald 力。适用范围为实 $\Gamma$ 点、闭壳层整数占据、单重态 TDA、Slater 交换加 PZ81 相关、无 NLCC 的模守恒 UPF2 赝势和固定晶胞。当前用 NumPy/SciPy 显式构造 $N_{ov}\times N_{ov}$ 轨道响应矩阵，适合小体系验算。[解析实现](src/lda_force.py) · [独立验收](test/verify_lda_force.py)
 
 ## 一次基态计算需要输出什么
 
@@ -75,7 +75,7 @@ F^{\rm explicit}_{I\alpha}
 $$
 这里 $\rho_P(\mathbf G)$ 是 `fftn(grid.density(P))/Ngrid`。传入实际 AO 密度矩阵的格点密度即可，响应密度可以取负；$\mathbf G=0$ 只贡献格点势。`LocalIonicPotential` 调用原生 `vloc_of_g` 生成每种元素的径向表，用 NumPy 完成相位和 FFT。固定 $P$ 时，完整局域力还包含 $\mathcal F(V_\mathrm{ion},P)$，它由原生 `fvl` 计算两个 AO 中心的运动。对有向跃迁矩阵，局域算符使用对称部分。此处两次收缩均已消去 AO 指标；要保留 DFPT 的 AO 矩阵指标，则可以用 `dvlocal` 组装基函数项，用 `vl` 积分单原子的导数势场。[格点和 Fourier 接口](/home/fortneu/abacus/pyabacus-integrals/python/pyabacus/README.md#local-ionic-pseudopotential) · [ABACUS 局域赝势径向变换](https://github.com/deepmodeling/abacus-develop/blob/develop/source/source_pw/module_pwdft/vl_pw.cpp) · [倒空间显式力](https://github.com/deepmodeling/abacus-develop/blob/develop/source/source_pw/module_pwdft/force_pw.cpp) · [保留 AO 指标的组装](https://github.com/deepmodeling/abacus-develop/blob/develop/source/source_lcao/module_operator_lcao/veff_dh.cpp)
 
-用 H₂O 的一个带正负元素的稠密对称密度矩阵，逐原子对照旧的 `dvlk1*_ia*_nao.txt` 收缩结果。力的最大分量为 54.91 Ry/bohr，直接算法的最大偏差为 $6.85\times10^{-8}$ Ry/bohr。逐一用 `ions.derivative_field(I, axis)` 配合 `local_matrix` 和 `dvlocal` 重建 9 个 $23\times23$ 的 AO 导数矩阵，最大逐元差为 $5.09\times10^{-9}$ Ry/Bohr。常规运行和新的 19 点验收均关闭该输出。[完整 AO 矩阵示例](../dfpt/local_ionic_dh.py)
+用 H₂O 的一个带正负元素的稠密对称密度矩阵，逐原子对照旧的 `dvlk1*_ia*_nao.txt` 收缩结果。力的最大分量为 54.91 Ry/bohr，直接算法的最大偏差为 $6.85\times10^{-8}$ Ry/bohr。逐一用 `ions.derivative_field(I, axis)` 配合 `local_matrix` 和 `dvlocal` 重建 9 个 $23\times23$ 的 AO 导数矩阵，最大逐元差为 $5.09\times10^{-9}$ Ry/Bohr。常规运行和新的 19 点验收均关闭该输出。[完整 AO 矩阵示例](../dfpt/src/local_ionic_dh.py)
 
 ## 单重态的因子与 Z 方程
 
@@ -135,7 +135,7 @@ abacus_repo=~/abacus/pyabacus-integrals
 abacus_bin=/tmp/pyabacus-eph-integrals/main-native/abacus_basic_para
 xc_lib=~/soft/libxc-5.2.3-kxc/lib/libxc.so.9
 work=$(mktemp -d)
-.venv/bin/python -m lr.verify_lda_force "$abacus_repo" "$work/water" \
+.venv/bin/python -m lr.test.verify_lda_force "$abacus_repo" "$work/water" \
   --abacus "$abacus_bin" --libxc "$xc_lib" --jobs 3
 ```
 

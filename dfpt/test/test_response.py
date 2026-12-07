@@ -6,8 +6,8 @@ import numpy as np
 from scipy.constants import physical_constants
 from scipy.linalg import block_diag, eigh
 
-from .phonons import phonon_modes
-from .response import k_partners, sternheimer
+from dfpt.phonons import phonon_modes
+from dfpt.response import k_partners, sternheimer
 
 
 class ResponseTest(unittest.TestCase):

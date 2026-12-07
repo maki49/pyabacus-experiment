@@ -6,12 +6,15 @@ import subprocess
 
 import numpy as np
 
-from abacus_io import native_tables, read_cube, read_input, read_k_wavefunctions, read_stru
-from .fields import project
-from .ground import GroundState
-from .response import WaveVector
-from .run import calculate, save_result
-from .two_center import translations
+from abacus_io import native_tables, read_cube, read_input, read_k_wavefunctions, read_stru, save_result
+from bloch import translations
+from dfpt.fields import project
+from dfpt.ground import GroundState
+from dfpt.response import WaveVector
+from dfpt.run import calculate
+
+
+H2_EXAMPLE = Path(__file__).resolve().parents[1] / "examples/h2"
 
 
 def scf(path, abacus, inputs):
@@ -27,7 +30,7 @@ def scf(path, abacus, inputs):
 
 
 def generate(work, executable, pp_orb, step):
-    sample = Path(__file__).parent / "examples/h2"
+    sample = H2_EXAMPLE
     inp = (sample/"INPUT").read_text() + f"pseudo_dir {pp_orb}\norbital_dir {pp_orb}\n"
     structure = (sample/"STRU").read_text()
     scf(work/"primitive", executable, dict(INPUT=inp, STRU=structure, KPT=(sample/"KPT").read_text()))

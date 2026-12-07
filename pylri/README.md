@@ -84,7 +84,7 @@ PYLRI_TEST_DEVICE=cuda OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
 
 独立 LR 流程每个 rank 建立自己的 GPU 交换上下文，Fisherd 的两进程可以共用一张卡。直接以多 rank 通信器构造单个 CUDA `RIExchange` 时，LibRI 会检查该通信器在节点上的进程数是否超过进程可见的 GPU 数。这两种调用使用不同的 GPU 资源配置。[LibRI 设备检查](/home/fortneu/LibRI/include/RI/global/gpu/GPU_Backend.h:90) · [HSE 混合并行验收](../lr/HSE_FORCE.md)
 
-Fisherd 的 RTX 3090 上，使用 CUDA 12.4、LibDDLA 0.0.7 和 Intel MPI 构建了可切换的 wheel。Slurm 作业 `2381` 构建并通过 GPU 设备上的五项测试。作业 `2382` 以同一 HSE 水分子的 23 个 AO、相同的 $C,V,\partial C,\partial V$ 直接对照 CPU 和 GPU。矩阵元最大差为 $3.11\times10^{-15}$ Ry，独立双密度的交换力最大差为 $2.40\times10^{-14}$ Ry/Bohr，相同密度的结果差为 $4.62\times10^{-14}$ Ry/Bohr。几何位移差分在 GPU 上的绝对偏差分别为 $2.35\times10^{-6}$ 和 $1.40\times10^{-5}$ Ry/Bohr。可用 `lr/check_ri_integrals.py /path/to/hse --digits 17 --device cuda` 重复。
+Fisherd 的 RTX 3090 上，使用 CUDA 12.4、LibDDLA 0.0.7 和 Intel MPI 构建了可切换的 wheel。Slurm 作业 `2381` 构建并通过 GPU 设备上的五项测试。作业 `2382` 以同一 HSE 水分子的 23 个 AO、相同的 $C,V,\partial C,\partial V$ 直接对照 CPU 和 GPU。矩阵元最大差为 $3.11\times10^{-15}$ Ry，独立双密度的交换力最大差为 $2.40\times10^{-14}$ Ry/Bohr，相同密度的结果差为 $4.62\times10^{-14}$ Ry/Bohr。几何位移差分在 GPU 上的绝对偏差分别为 $2.35\times10^{-6}$ 和 $1.40\times10^{-5}$ Ry/Bohr。可用 `python -m lr.test.check_ri_integrals /path/to/hse --digits 17 --device cuda` 重复。
 
 ## 传入积分
 
@@ -165,7 +165,7 @@ $$
 
 ```sh
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
-  .venv/bin/python lr/check_ri_integrals.py /path/to/native/water/hf
+  .venv/bin/python -m lr.test.check_ri_integrals /path/to/native/water/hf
 ```
 
 将目录换成 HSE 参考即可验证短程核。如果 ABACUS 在写出 `Cs` 和 `Vs` 时使用 17 位精度，可附加 `--digits 17` 采用更严格的对照。脚本逐块检查积分，再将相同的非对称随机 $P$ 输入由文件和内存数据生成的两个交换算子。最后沿随机原子位移 $u$ 做中心差分，每个块比较 $\sum_s (u_{j,s}-u_{i,s})\,\partial T_{ij}/\partial R_s$，方向规定为第二个中心相对第一个中心移动。

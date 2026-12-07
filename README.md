@@ -1,5 +1,7 @@
 # 从 Python 调用 ABACUS 积分
 
+DFPT 和 LR 的求解代码分别在 `dfpt/src/` 和 `lr/src/`，Python 接口沿用 `dfpt.run`、`lr.finite_q` 等模块名。单元测试、原生对照脚本和 Si 的 C++ probe 在各自的 `test/` 目录。从仓库根目录运行 `.venv/bin/python -m unittest discover` 可收集两套单元测试。独立数值验收按模块运行，例如 `python -m dfpt.test.verify_h2 --help` 和 `python -m lr.test.verify_finite_q --help`。
+
 ## 独立 LR-TDDFT 算例
 
 | 入口 | 用途 |
@@ -8,8 +10,8 @@
 | [pylri](pylri/README.md) | 原生 LibRI 的实数 $\Gamma$ 点交换收缩。固定几何保存 $C,V$，每次传入有向 AO 跃迁密度，返回带符号的交换响应。 |
 | [Si 原胞多 $k$ 点 LR-TDA](lr/SI_MULTIK_TDA.md) | 逐 rank 与原生 $h(R)$ 的二维块循环分布和矩阵值对照，独立复算 24 个单重态 RPA 激发能。 |
 | [HF 与 HSE06 TDA](lr/HYBRID_TDA.md) | 用同一 H₂O 基态对照原生激发能和完整 TDA 矩阵，可读取 ABACUS 导出的积分，也可用 pyabacus 在内存生成。 |
-| [RI 积分与导数对照](lr/check_ri_integrals.py) | 逐块比较 ABACUS 与 pyabacus 的 $C,V$，对三个方向的 $dC,dV$ 做原子位移差分。 |
-| [局域赝势的 AO 位移导数](dfpt/local_ionic_dh.py) | 在实 $\Gamma$ 点逐个原子、方向构造 $\partial H_\mathrm{ion,loc}/\partial R$；激发态力可直接收缩两项。 |
+| [RI 积分与导数对照](lr/test/check_ri_integrals.py) | 逐块比较 ABACUS 与 pyabacus 的 $C,V$，对三个方向的 $dC,dV$ 做原子位移差分。 |
+| [局域赝势的 AO 位移导数](dfpt/src/local_ionic_dh.py) | 在实 $\Gamma$ 点逐个原子、方向构造 $\partial H_\mathrm{ion,loc}/\partial R$；激发态力可直接收缩两项。 |
 | [LDA 激发态解析力](lr/LDA_FORCE.md) | 用 Z-vector 计算激发能和总激发态能量的解析力，并和原生实现及 18 个位移单点对照。 |
 | [HSE06 激发态解析力](lr/HSE_FORCE.md) | 从纯 KS 基态重建两个单重态的 Z-vector 力，局域赝势在倒空间求导，短程交换使用 LibRI 的解析导数。 |
 
@@ -46,7 +48,7 @@ export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 mpiexec -n 2 .venv/bin/python -m lr.hse_force "$repo" "$ks" --nvirt 2 --nroots 2 --libxc "$xc"
 ```
 
-默认模式的外层 MPI 分配矩阵列、迭代中的试探向量和各激发态的 Z-vector 与力。rank 0 生成一次几何 RI 张量并广播，在每个 rank 中 Gint 和 LibRI 使用原生线程并行。上述 BLAS 线程设置用于把 OpenMP 内核与 BLAS 各自的线程数区分开。所有 rank 均得到完整的根和力。每个 rank 保存一份 RI 几何、AO 网格及力计算所需的响应矩阵，Hartree 卷积仍使用本地 NumPy FFT。单次交换收缩需要跨 rank 分布时，pylri 另外接受显式的 MPI 通信器。[任务分配](lr/parallel.py) · [LibRI 通信器接口](pylri/README.md)
+默认模式的外层 MPI 分配矩阵列、迭代中的试探向量和各激发态的 Z-vector 与力。rank 0 生成一次几何 RI 张量并广播，在每个 rank 中 Gint 和 LibRI 使用原生线程并行。上述 BLAS 线程设置用于把 OpenMP 内核与 BLAS 各自的线程数区分开。所有 rank 均得到完整的根和力。每个 rank 保存一份 RI 几何、AO 网格及力计算所需的响应矩阵，Hartree 卷积仍使用本地 NumPy FFT。单次交换收缩需要跨 rank 分布时，pylri 另外接受显式的 MPI 通信器。[任务分配](lr/src/parallel.py) · [LibRI 通信器接口](pylri/README.md)
 
 在装有 CUDA 版 pyabacus 和 pylri 的节点上，给 HSE 命令加 `--device cuda`。Fisherd 作业 2418 使用两个 rank 共用一张 RTX 3090，每个 rank 均运行了 Gint 与 DDLA 的 CUDA kernel。使用多张卡时，可以由启动器对每个进程设置单卡可见；当多卡同时可见时，Gint 与 LibDDLA 0.0.7 使用相同的节点内进程序号选卡。真实设备验收覆盖同节点单卡。[GPU 验收](lr/HSE_FORCE.md)
 
@@ -54,9 +56,9 @@ mpiexec -n 2 .venv/bin/python -m lr.hse_force "$repo" "$ks" --nvirt 2 --nroots 2
 
 ```bash
 checks=$(mktemp -d)
-OMP_NUM_THREADS=1 .venv/bin/python -m lr.verify_mpi hse-force "$repo" "$ks" \
+OMP_NUM_THREADS=1 .venv/bin/python -m lr.test.verify_mpi hse-force "$repo" "$ks" \
     --nvirt 2 --libxc "$xc" --write-reference "$checks/hse.npz"
-mpiexec -n 2 .venv/bin/python -m lr.verify_mpi hse-force "$repo" "$ks" \
+mpiexec -n 2 .venv/bin/python -m lr.test.verify_mpi hse-force "$repo" "$ks" \
     --nvirt 2 --libxc "$xc" --reference "$checks/hse.npz"
 ```
 
@@ -73,13 +75,13 @@ mpiexec -n 4 .venv/bin/python -m lr.hse_force "$repo" "$ks" --distributed \
 
 `generate_ri_integrals(..., partition=(rank, size))` 按第一原子划分 $C,V,dC,dV$，每个 rank 将自己的块交给 `RIExchange(..., comm=comm, partitioned=True)`。使用旧的 Cs/Vs 文本输入时仍由根进程读完整文件。内存路径保留每进程的径向表，LibRI 在收缩前会再按数据依赖通信。CUDA Gint 与 LibRI 的设备可分别指定。一张 GPU 同时供多个分片使用时可运行 `--distributed --device cuda --exchange-device cpu`；LibRI 的多 rank CUDA 交换要求节点上有足够可见设备。
 
-调用 Gint 的程序可以直接使用 `DistributedGridIntegrator`。构造时给 MPI 通信器、二维进程网格及 AO 块宽；此后 `density(dm_local)` 和 `local_matrix(v_local)` 直接接受或返回当前进程的 Γ 点 AO 子矩阵，`density_from_blocks` 与 `local_blocks` 对应带平移的 $D(\mathbf R),h(\mathbf R)$。只有直接访问网格数组时才需用 `grid_slice` 定位。原生 Gint 负责积分，pyabacus 缓存重分布索引，数据通过 mpi4py 的数值缓冲区搬运。分布式 LR 在 Gint 和 pylri 上选择相同的 AO 进程网格及块宽。本地构造有向密度，直接投影两个积分器返回的 AO 片段，归约 MO 结果。LDA/HSE 力按同一组行列计算 $dS,dT,dV_\mathrm{NL}$，与本地密度收缩后归约原子力。当前 KS 系数、试探向量和力工作流中的 MO 矩阵仍在每个 rank 保存。[分块交换接口](pylri/README.md#二维块循环-ao-输入输出) · [双中心导数](lr/lda_force.py)
+调用 Gint 的程序可以直接使用 `DistributedGridIntegrator`。构造时给 MPI 通信器、二维进程网格及 AO 块宽；此后 `density(dm_local)` 和 `local_matrix(v_local)` 直接接受或返回当前进程的 Γ 点 AO 子矩阵，`density_from_blocks` 与 `local_blocks` 对应带平移的 $D(\mathbf R),h(\mathbf R)$。只有直接访问网格数组时才需用 `grid_slice` 定位。原生 Gint 负责积分，pyabacus 缓存重分布索引，数据通过 mpi4py 的数值缓冲区搬运。分布式 LR 在 Gint 和 pylri 上选择相同的 AO 进程网格及块宽。本地构造有向密度，直接投影两个积分器返回的 AO 片段，归约 MO 结果。LDA/HSE 力按同一组行列计算 $dS,dT,dV_\mathrm{NL}$，与本地密度收缩后归约原子力。当前 KS 系数、试探向量和力工作流中的 MO 矩阵仍在每个 rank 保存。[分块交换接口](pylri/README.md#二维块循环-ao-输入输出) · [双中心导数](lr/src/lda_force.py)
 
 H₂O 的 $80^3$ 网格在四个 rank 上的实空间数组各为 $20\times80\times80$，倒空间为 $80\times20\times80$。23 个 AO 取块宽 8，二维进程网格中四块的形状为 $(15,15),(15,8),(8,15),(8,8)$。四个 rank 分别生成 3、3、3、0 个 $C$ 块。空分片也参加随后的集体收缩。[各 rank 实测布局](/tmp/lr-domain-3LFxLJ/layout.log)
 
 H₂O 的四进程、每进程两线程 CPU 回归中，分布式 LDA 与 HSE 总力对单进程基准的最大绝对差分别为 $1.18\times10^{-12}$ 与 $3.52\times10^{-8}$ eV/Å。Fisherd 作业 2420 的四进程 CUDA Gint 回归核对了有向密度、Γ 折叠矩阵以及保留平移的块；两进程的完整 HSE 力使用 CUDA Gint、CPU 分布式 LibRI，共用一张 RTX 3090，对单进程 CUDA 基准总力最大差为 $1.96\times10^{-8}$ eV/Å。[CPU HSE](/tmp/lr-domain-3LFxLJ/confirmed-hse.log) · [CPU LDA](/tmp/lr-domain-3LFxLJ/final-lda.log) · [Fisherd 2420](/tmp/lr-domain-3LFxLJ/fisherd-final.log)
 
-分块交换和 AO 导数接通后，CPU 四进程、每进程两线程的 H₂O 测试逐项比较了 LDA、HSE 的两个激发态及其力。HF（读文件）和 HSE（内存拟合）的双进程 TDA 矩阵对原生八维矩阵的最大误差分别为 $6.91\times10^{-9}$、$6.09\times10^{-9}$ Ry。pylri 测试覆盖非对称 AO 密度、空 AO 分片、反序子通信器、局部异常和两种交换力密度。[交换回归](pylri/tests/test_exchange.py) · [力分项对照](lr/verify_mpi.py)
+分块交换和 AO 导数接通后，CPU 四进程、每进程两线程的 H₂O 测试逐项比较了 LDA、HSE 的两个激发态及其力。HF（读文件）和 HSE（内存拟合）的双进程 TDA 矩阵对原生八维矩阵的最大误差分别为 $6.91\times10^{-9}$、$6.09\times10^{-9}$ Ry。pylri 测试覆盖非对称 AO 密度、空 AO 分片、反序子通信器、局部异常和两种交换力密度。[交换回归](pylri/tests/test_exchange.py) · [力分项对照](lr/test/verify_mpi.py)
 
 ## 双中心和非局域赝势
 
@@ -140,7 +142,7 @@ Si₁₆、$64^3$ 网格、一个 OpenMP 线程。下表使用 `--derivatives`�
 
 远端 wheel、作业脚本和日志位于 Fisherd 的 `~/work/pyabacus-gint-20261201-ji3gz3`。本地三种 wheel 全套各 77 项通过、7 项按条件跳过。原生 ABACUS 的 Γ 点闭壳层、开壳层 LDA 激发态力 Autotest 共通过 10 项能量和力对照。
 
-`lr_tda_hartree.py` 在独立 Python 进程读取 H₂O 的基态，使用 pyabacus、NumPy FFT、SciPy 和可选的 Libxc 复算实 Γ 点 RPA/LDA 的单重态 TDA 激发能。原生参考的生成命令、电子密度归一化和独立解析力的后续工作见[路线文档](/home/fortneu/abacus/abacus-develop/ref/e-ph/lr-tddft-library-roadmap.md)。
+`python -m lr.test.lr_tda_hartree` 在独立 Python 进程读取 H₂O 的基态，使用 pyabacus、NumPy FFT、SciPy 和可选的 Libxc 复算实 Γ 点 RPA/LDA 的单重态 TDA 激发能。原生参考的生成命令、电子密度归一化和独立解析力的后续工作见[路线文档](/home/fortneu/abacus/abacus-develop/ref/e-ph/lr-tddft-library-roadmap.md)。
 
 ### 势投影与密度收缩（`7ea79edbc`）
 

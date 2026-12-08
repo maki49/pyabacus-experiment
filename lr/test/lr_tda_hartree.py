@@ -4,12 +4,12 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-from scipy.sparse.linalg import LinearOperator, eigsh
 from abacus_io import cell_geometry, load_orbitals, read_charge_mesh, read_gamma_wavefunctions, read_input, read_stru
 
 from xc import derivatives_lda
-from lr.domain import GridDomain, collective_roots
-from lr.parallel import get_comm, lowest_roots_mpi, root_call
+from lr.domain import GridDomain
+from lr.solvers import casida_roots
+from lr.parallel import get_comm, root_call
 
 
 def lda_kernel(density, libxc_path):
@@ -67,18 +67,8 @@ def run(repo, work, libxc_path, *, comm=None, distributed=False):
             potential += 4 * fxc * density  # spin factor 2 and Hartree to Ry
         return (gaps * amplitude + domain.project(grid, potential, occ, virt)).ravel()
 
-    n = gaps.size
     count = int(inp["lr_nstates"])
-    if not 0 < count < n:
-        raise ValueError("eigsh requires 0 < lr_nstates < nocc*nvirt")
-    if distributed:
-        roots, vecs, residuals = collective_roots(comm, apply, n, count, 1e-12)
-    elif comm.size == 1:
-        operator = LinearOperator((n, n), matvec=apply, dtype=np.float64)
-        roots, vecs = eigsh(operator, k=count, which="SA", tol=1e-12, v0=np.arange(1., n + 1))
-        residuals = np.linalg.norm(operator @ vecs - vecs * roots, axis=0)
-    else:
-        roots, vecs, residuals = lowest_roots_mpi(comm, apply, gaps.ravel(), count, 1e-12)
+    roots, _, residuals = casida_roots(apply, gaps, count, 1e-12, comm=comm, independent=not distributed)
 
     ng = 1 + domain.sum(mask.sum())
 

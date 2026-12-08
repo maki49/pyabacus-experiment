@@ -1,11 +1,12 @@
 """Real x slabs, reciprocal y slabs, and collective response operators."""
 from math import isqrt
-from operator import index
 
 import numpy as np
-from scipy.sparse.linalg import LinearOperator, eigsh, minres
+from scipy.sparse.linalg import LinearOperator
 
-from lr.parallel import root_call
+from linalg import hermitian_eigenpairs
+from lr.parallel import collective_solver
+from lr.solvers import solve_z
 
 
 class GridDomain:
@@ -114,83 +115,17 @@ class GridDomain:
         return None
 
 
-def collective_solver(comm, action, solve):
-    """Drive the SciPy solver on rank zero; each matvec is evaluated collectively."""
-    def evaluate(x):
-        try:
-            value = action(x)
-            error = None
-        except Exception as exc:
-            value, error = None, f"rank {comm.rank}: {type(exc).__name__}: {exc}"
-        for error in comm.allgather(error):
-            if error is not None:
-                raise RuntimeError(error)
-        return value
-
-    def driver():
-        def apply(x):
-            comm.bcast(x, root=0)
-            return evaluate(x)
-        try:
-            return solve(apply)
-        finally:
-            comm.bcast(None, root=0)
-    if comm.size == 1:
-        return solve(action)
-    if comm.rank:
-        while True:
-            x = comm.bcast(None, root=0)
-            if x is None:
-                break
-            try:
-                evaluate(x)
-            except RuntimeError:
-                # The driver also received the error and will broadcast the stop marker.
-                continue
-    return root_call(comm, driver)
-
-
 def dense_roots(matrix, k):
-    if np.iscomplexobj(matrix) and not np.allclose(matrix, matrix.conj().T, rtol=1e-9, atol=1e-10):
-        raise ValueError("The complex TDA matrix is not Hermitian")
-    roots, vec = np.linalg.eigh(matrix)
-    roots, vec = roots[:k], vec[:, :k]
-    return roots, vec, np.linalg.norm(matrix @ vec-vec*roots, axis=0)
+    return hermitian_eigenpairs(matrix, k, method="eigh")
 
 
 def collective_roots(comm, action, n, k, tol, *, dtype=float):
-    k = index(k)
-    if not 1 <= k <= n or not np.isfinite(tol) or tol <= 0:
-        raise ValueError('Invalid root count or eigensolver tolerance')
-
+    """Compatibility entry for generic Hermitian operators without a supplied diagonal."""
     def solve(apply):
-        is_complex = np.issubdtype(dtype, np.complexfloating)
-        if k == n or (is_complex and (k == n-1 or n <= min(64, 5*k))):
-            eye = np.eye(n, dtype=dtype)
-            matrix = np.column_stack([apply(v) for v in eye])
-            return dense_roots(matrix, k)
-        op = LinearOperator((n, n), matvec=apply, dtype=dtype)
-        roots, vec = eigsh(op, k=k, which='SA', tol=tol, v0=np.arange(1., n+1))
-        order = np.argsort(roots)
-        roots, vec = roots[order], vec[:, order]
-        if is_complex:
-            # Complex ARPACK can return nonorthogonal partners of a degenerate root.
-            vec, _ = np.linalg.qr(vec)
-        applied = np.column_stack([apply(v) for v in vec.T])
-        if is_complex:
-            roots, rotation = np.linalg.eigh(vec.conj().T @ applied)
-            vec, applied = vec @ rotation, applied @ rotation
-        residual = np.linalg.norm(applied-vec*roots, axis=0)
-        return roots, vec, np.array(residual)
+        op = LinearOperator((n, n), matvec=lambda x: apply(x.reshape(n)), dtype=dtype)
+        return hermitian_eigenpairs(op, k, method="eigsh", initial_guess=np.arange(1., n+1), tol=tol)
     return collective_solver(comm, action, solve)
 
 
 def collective_z(comm, action, rhs):
-    def solve(apply):
-        n = len(rhs)
-        op = LinearOperator((n, n), matvec=apply, dtype=float)
-        z, info = minres(op, rhs, rtol=1e-14, maxiter=max(100, 5*n))
-        if info or np.linalg.norm(apply(z)-rhs) > 1e-10*max(1., np.linalg.norm(rhs)):
-            raise RuntimeError('Z-vector iteration failed the residual check')
-        return z
-    return collective_solver(comm, action, solve)
+    return solve_z(action, rhs, None, comm=comm)

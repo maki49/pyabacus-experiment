@@ -36,6 +36,18 @@ export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 
 本机的 wheel 使用 oneMKL。新 shell 若找不到 MKL 动态库，可先执行 `source /opt/intel/oneapi/setvars.sh`。分支代码修改后，可在已配置构建依赖的环境中执行 `.venv/bin/python -m pip install --no-deps --force-reinstall "$repo/python/pyabacus"` 重新安装。
 
+## 响应方程的求解器与初猜
+
+`linalg.hermitian_eigenpairs(A, nroots, method=..., preconditioner=..., initial_guess=...)` 返回最低本征值、列本征向量和逐根的 $\|Ax-\omega x\|_2$。`linalg.solve_linear(A, b, ...)` 接受相同的三个关键字。`A` 可以是矩阵或 SciPy `LinearOperator`。`preconditioner` 作用在残差上，`initial_guess` 由调用方构造。LOBPCG 接收一组列向量，线性方程接收一个与解同形的向量。通用接口也保留了单向量 `eigsh` 和稠密直接解。[线性代数接口](linalg/solvers.py)
+
+| 方程 | 求解与初始化 |
+|---|---|
+| $\Gamma$ 及有限 $q$ 单重态 Casida/TDA | 部分谱用 LOBPCG，传入 $M_{kia}=1/\Delta_{kia}$，其中 $\Delta_{kia}=\epsilon_{a,k+q}-\epsilon_{i,k}$。每个请求的根对应一个原生初猜。按列分工的 MPI 模式可沿同一顺序补足工作列，使多个 rank 能并行求单根。跃迁数 $N<5n_\mathrm{roots}$ 时用 `eigh` 直接求解，包含全谱情形。[LR 求解入口](lr/src/solvers.py) |
+| LDA、HSE 解析力的 Z-vector | 对完整占据–空带窗口使用 MINRES，$Z^{(0)}=0$，$M_{ia}=1/(\epsilon_a-\epsilon_i)$。TDA 截短空带窗口时，Z 方程继续使用全部保存的空带。[LDA 力](lr/src/lda_force.py) · [HSE 力](lr/src/hse_force.py) · [ABACUS 的 Z 初值](https://github.com/deepmodeling/abacus-develop/blob/f32ef1eae24992ae56d8776d1d25e50f6bdae044/source/source_lcao/module_lr/zeq_solver.h#L274) |
+| DFPT | 屏蔽自洽方程以零密度矩阵变化量开始，用 GMRES 求解。Sternheimer 的电子能量分母已在 KS 本征基中逐项处理。声子动力学矩阵用 `eigh` 求全谱。[电子响应](dfpt/src/response.py) · [声子](dfpt/src/phonons.py) |
+
+Casida 的冷启动沿用 ABACUS 闭壳层规则。每列选一个跃迁，振幅为 $1/N_k$。从第一个 $k$ 的 HOMO→LUMO 开始，沿占据–空带对的斜对角线遍历，填完该 $k$ 再进入下一个。第一条含两个带对的斜线默认先取 HOMO−1→LUMO，若其能隙比 HOMO→LUMO+1 高出 $10^{-5}$ Ry 以上，则翻转各条斜线的方向。有限 $q$ 沿用这一排序，比较时空带取在 $k+q$。若根簇使返回的残差超限，空间允许时按同一原生顺序增加试探列再求一次。若仍未收敛，已组装的矩阵或至多 64 维的算子可以直接对角化，较大的无矩阵计算报告残差。若初始块只能访问部分跃迁坐标，求解器还会检查其余坐标，防止漏掉更低的根。[原生能隙判断](https://github.com/deepmodeling/abacus-develop/blob/f32ef1eae24992ae56d8776d1d25e50f6bdae044/source/source_lcao/module_lr/lr_gs.cpp#L77) · [带对顺序](https://github.com/deepmodeling/abacus-develop/blob/f32ef1eae24992ae56d8776d1d25e50f6bdae044/source/source_lcao/module_lr/utils/lr_util.cpp#L177) · [初始振幅](https://github.com/deepmodeling/abacus-develop/blob/f32ef1eae24992ae56d8776d1d25e50f6bdae044/source/source_lcao/module_lr/utils/lr_initial_guess.h#L39)
+
 ## LR 的 MPI 与 OpenMP 混合运行
 
 实 $\Gamma$ 点闭壳层的 RPA、LDA、HF 和 HSE TDA，以及 LDA、HSE 的 Z-vector 解析力，可以用同一份基态目录启动多个进程。安装与启动器使用同一 MPI 实现的 mpi4py 和 pylri。每个 rank 分配足够的 CPU 核，例如 Slurm 申请 `--ntasks=2 --cpus-per-task=2`。下面从已有的 HSE 纯 KS 基态计算前两个单重态的总力，要求基态保存了全部 KS 轨道。

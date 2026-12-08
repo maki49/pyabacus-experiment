@@ -4,10 +4,12 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-from scipy.sparse.linalg import LinearOperator, eigsh
+from scipy.sparse.linalg import LinearOperator
 
-from lr.domain import GridDomain, collective_roots
-from lr.parallel import configure_device, get_comm, lowest_roots_mpi, root_call
+from linalg import hermitian_eigenpairs
+from lr.domain import GridDomain
+from lr.solvers import casida_roots
+from lr.parallel import configure_device, get_comm, root_call
 from abacus_io import (cell_geometry, load_orbitals, read_charge_mesh, read_gamma_wavefunctions,
                        read_input, read_stru, require_core_free_pseudo)
 from xc import gga_response, hse_coefficients, hse_derivatives, pbe_derivatives
@@ -171,12 +173,8 @@ class WaterTDA:
         return LinearOperator((n, n), matvec=lambda x: self.apply(x, exchange), dtype=np.float64)
 
     def _solve_exchange(self, exchange, nroots, tol):
-        op = self.linear_operator(exchange)
-        if self.distributed:
-            return collective_roots(self.comm, op.matvec, self.gaps.size, nroots, tol)
-        if self.comm.size == 1:
-            return lowest_roots(op, nroots, tol)
-        return lowest_roots_mpi(self.comm, op.matvec, self.gaps, nroots, tol)
+        return casida_roots(self.linear_operator(exchange).matvec, self.gaps, nroots, tol,
+                            comm=self.comm, independent=not self.distributed)
 
     def solve(self, nroots=None, *, integrals="memory", tol=1e-12):
         """Return energies [Ry], state-first X[root, occupied, virtual], and residual norms [Ry]."""
@@ -190,17 +188,7 @@ class WaterTDA:
 
 
 def lowest_roots(op, nroots, tol):
-    n = op.shape[0]
-    if not isinstance(nroots, (int, np.integer)) or not 1 <= nroots <= n:
-        raise ValueError(f"nroots must be an integer from 1 to {n}")
-    if not np.isfinite(tol) or tol <= 0:
-        raise ValueError("Eigensolver tolerance must be finite and positive")
-    if nroots == n:
-        roots, vectors = np.linalg.eigh(op @ np.eye(n))
-    else:
-        roots, vectors = eigsh(op, k=nroots, which="SA", tol=tol, v0=np.arange(1., n+1))
-    residual = np.linalg.norm(op @ vectors - vectors*roots, axis=0)
-    return roots, vectors, residual
+    return hermitian_eigenpairs(op, nroots, method="eigsh", initial_guess=np.arange(1., op.shape[0]+1), tol=tol)
 
 
 def verify(system, exchange, atol):

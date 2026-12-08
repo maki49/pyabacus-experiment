@@ -68,6 +68,25 @@ class TestParallel(unittest.TestCase):
         comm.Barrier()
 
     @unittest.skipIf(MPI.COMM_WORLD.size < 2, 'requires an MPI worker')
+    def test_single_root_distributes_trial_columns(self):
+        from lr.solvers import casida_roots
+
+        comm = MPI.COMM_WORLD
+        n = 8*comm.size
+        gaps = np.linspace(1., 2., n)
+        a = np.diag(gaps) + 0.02
+        calls = 0
+
+        def apply(x):
+            nonlocal calls
+            calls += 1
+            return a @ x
+
+        roots, _, _ = casida_roots(apply, gaps[None, :], 1, 1e-10, comm=comm, independent=True)
+        np.testing.assert_allclose(roots[0], np.linalg.eigvalsh(a)[0], atol=1e-12)
+        self.assertTrue(all(comm.allgather(calls)))
+
+    @unittest.skipIf(MPI.COMM_WORLD.size < 2, 'requires an MPI worker')
     def test_matvec_worker_failure_releases_all_ranks(self):
         comm = MPI.COMM_WORLD
         for dimension in [4, 20]:  # Dense columns and iterative trial vectors.

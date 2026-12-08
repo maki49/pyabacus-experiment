@@ -45,7 +45,7 @@ done
 )
 ```
 
-Python 调用可直接取到各根的能量、振幅与残差范数。单进程用 `eigsh` 迭代求少量根，显式要求全部根时，在同一个算子上构造完整矩阵后使用 `eigh`。
+Python 调用可直接取到各根的能量、振幅与残差范数。部分谱用带逆能隙预条件的 LOBPCG，初猜由占据–空带对给出。全谱及相对于根数很小的跃迁空间用 `eigh`。[初猜及求解器选择](../README.md#响应方程的求解器与初猜)
 
 ```python
 from pathlib import Path
@@ -72,11 +72,11 @@ mpiexec -n 2 .venv/bin/python -m lr.hybrid_tda "$abacus_repo" "$run_dir/hse_ks" 
   --solve-only --nvirt 2 --nroots 2 --libxc "$xc_lib"
 ```
 
-默认任务并行模式下，`WaterTDA(..., comm=...)` 接受 `mpi4py` 通信器，MPI 启动时默认使用 `COMM_WORLD`。通信器内所有 rank 使用相同输入调用 `solve()`，每个 rank 都得到按能量排序的根、振幅与残差，CLI 在 rank 0 打印结果。rank 0 只拟合或读取一次 $C,V$，再广播给各 rank。各 rank 保留完整格点、FFT 和自己的 `COMM_SELF` 交换上下文，可同时处理不同试探振幅。当跃迁数 $N\leq 5 n_\mathrm{roots}$ 时按列分配稠密矩阵并在 rank 0 对角化。更大窗口按块分发 LOBPCG 试探向量，若残差未达标则回到 `eigsh`。算子调用分摊到多个 rank，每个 rank 的内存仍须容纳完整 RI 积分和格点。[MPI 调度](src/parallel.py) · [交换接口](../pylri/README.md)
+默认任务并行模式下，`WaterTDA(..., comm=...)` 接受 `mpi4py` 通信器，MPI 启动时默认使用 `COMM_WORLD`。通信器内所有 rank 使用相同输入调用 `solve()`，每个 rank 都得到按能量排序的根、振幅与残差，CLI 在 rank 0 打印结果。rank 0 只拟合或读取一次 $C,V$，再广播给各 rank。各 rank 保留完整格点、FFT 和自己的 `COMM_SELF` 交换上下文，可同时处理不同试探振幅。当跃迁数 $N<5n_\mathrm{roots}$ 时，各 rank 分担矩阵列，再由 rank 0 稠密对角化。更大的窗口由 rank 0 驱动预条件 LOBPCG，各 rank 分担试探列，返回前逐根检查真实残差。算子调用分摊到多个 rank，每个 rank 的内存仍须容纳完整 RI 积分和格点。[MPI 调度](src/parallel.py) · [交换接口](../pylri/README.md)
 
 使用 `--distributed` 时，同一通信器的 rank 合作计算一个试探振幅。Gint 和 LibRI 收发同一布局的局部 AO 子矩阵，内存路径按第一原子分区生成 RI 几何。[两种 MPI 模式](../README.md#分布式网格ri-和-ao-矩阵)
 
-在上述两套纯 KS 基态上，以单 rank、单线程为参考，两个 rank 各用 2 和 4 个 OpenMP 线程分别求前两根。两次运行中，HF 根的最大绝对差为 $2.11\times10^{-12}$ Ry，HSE06 为 $7.26\times10^{-13}$ Ry。将各态归一化振幅展平为向量 $x_s$，使用投影 $x_s x_s^T$ 消去整体符号差异，两种泛函的最大元素差为 $2.56\times10^{-11}$。在两个 rank 的原生 Gint 和 LibRI OpenMP 并行区内都实测到 2 或 4 个线程，每个 rank 处理 4 个矩阵列。另在 23 带 HSE 基态使用 4 个空轨道、1 个根、`tol=1e-10`，两个单线程 rank 分别处理 39、26 次算子调用，激发能与单进程相差 $1.11\times10^{-16}$ Ry。双 rank 单线程还复验了 HF 与 HSE 的 `files`、`memory` 两种积分来源，64 个矩阵元相对原生结果的最大误差均与下表相符。[串并行对照脚本](test/verify_mpi.py)
+在上述两套纯 KS 基态上，以单 rank、单线程为参考，两个 rank 各用 2 和 4 个 OpenMP 线程分别求前两根。两次运行中，HF 根的最大绝对差为 $2.11\times10^{-12}$ Ry，HSE06 为 $7.26\times10^{-13}$ Ry。将各态归一化振幅展平为向量 $x_s$，使用投影 $x_s x_s^T$ 消去整体符号差异，两种泛函的最大元素差为 $2.56\times10^{-11}$。在两个 rank 的原生 Gint 和 LibRI OpenMP 并行区内都实测到 2 或 4 个线程，每个 rank 处理 4 个矩阵列。在 23 带 HSE 基态上用 4 个空轨道求最低一根时，默认模式分配试探列，`--distributed` 模式将单列的格点和交换计算分给所有 rank。双 rank 单线程还复验了 HF 与 HSE 的 `files`、`memory` 两种积分来源，64 个矩阵元相对原生结果的最大误差均与下表相符。[串并行对照脚本](test/verify_mpi.py)
 
 ## 交换与半局域核的约定
 

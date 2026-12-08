@@ -9,11 +9,11 @@ from pyabacus import ModuleBase, ModuleNAO
 from pyabacus.ModuleGint import LocalIonicPotential
 from abacus_io import (cell_geometry, load_orbitals, read_charge_mesh,
                        read_gamma_wavefunctions, read_input, read_stru, read_upf_header)
-from scipy.linalg import eigh, solve
 from electrostatics import ion_force
 from xc import derivatives_lda
 
-from lr.domain import GridDomain, collective_roots, collective_z
+from lr.domain import GridDomain
+from lr.solvers import casida_roots, solve_z
 from lr.parallel import get_comm, map_tasks, root_call
 
 # Use the output units of the source calculation (source_base/constants.h).
@@ -248,19 +248,19 @@ def force_components(repo, work, libxc=None, *, check_two_center=False, comm=Non
             rho = domain.orbital_density(grid, c[:, :nocc], x.reshape(nocc, -1), virtual)
             return domain.project(grid, kernel(rho), c[:, :nocc], virtual).ravel()
 
-        def hessian_action(x):
+        def orbital_hessian(x):
             return gaps*x + 4*interaction_action(x, c[:, nocc:])
 
-        def tda_action(x):
+        def tda(x):
             return gaps[active_pairs]*x + 2*interaction_action(x, c[:, nocc:nocc+nactive])
 
-        roots, vectors, _ = collective_roots(comm, tda_action, active_pairs.size, count, 1e-12)
     else:
         interaction = np.column_stack(map_tasks(comm, gaps.size, response_column))
         np.testing.assert_allclose(interaction, interaction.T, atol=2e-11, rtol=0.)
         tda = np.diag(gaps[active_pairs]) + 2*interaction[np.ix_(active_pairs, active_pairs)]
-        roots, vectors = root_call(comm, lambda: eigh(tda, subset_by_index=(0, count-1)))
         orbital_hessian = np.diag(gaps) + 4*interaction
+    active_gaps = gaps[active_pairs].reshape(nocc, nactive)
+    roots, vectors, _ = casida_roots(tda, active_gaps, count, 1e-12, comm=comm)
     vgs = ionic.field + hartree(rho0) + 2*vxc
 
     def excitation_terms(state):
@@ -298,8 +298,7 @@ def force_components(repo, work, libxc=None, *, check_two_center=False, comm=Non
             g, _ = orbital_gradient(t)
         # Differentiate the KS constraints F_ia = 0 with respect to orbital rotations.
         rhs = (g - g.T)[:nocc, nocc:].ravel()
-        multiplier = (collective_z(comm, hessian_action, rhs) if distributed
-                      else solve(orbital_hessian, rhs, assume_a='sym'))
+        multiplier = solve_z(orbital_hessian, rhs, gaps, comm=comm)
         t[:nocc, nocc:] = multiplier.reshape(nocc, nv)/2
         t[nocc:, :nocc] = t[:nocc, nocc:].T
         g, kh = orbital_gradient(t)

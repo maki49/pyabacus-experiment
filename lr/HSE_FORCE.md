@@ -33,7 +33,7 @@ mpiexec -n 2 .venv/bin/python -m lr.hse_force "$abacus_repo" "$run_dir/ks" \
 
 默认任务并行模式下，rank 0 计算一次双中心导数并拟合一次短程 $C,V,\partial C,\partial V$，将数组广播到各 rank。随后按占据—空轨道对分配 Z 方程 Hessian 的列，活性窗口对应列复用同一次定向交换收缩构造 TDA 矩阵。rank 0 对角化 TDA 后按根分发 Z 方程和六项力的收缩，基态力只计算一次。每个 rank 上的 Gint 与 LibRI 收缩可以用 OpenMP，FFT 网格、RI 积分和 Hessian 在各 rank 内完整存放。[解析力实现](src/hse_force.py) · [MPI 调度](src/parallel.py)
 
-使用 `--distributed` 时，双中心导数、传给 LibRI 的两组密度和返回的交换势均按 AO 行列分块，Z 方程采用 MINRES。局部力收缩后按原子归约。[两种 MPI 模式](../README.md#分布式网格ri-和-ao-矩阵)
+两种模式的 Z 方程都采用 MINRES，从 $Z=0$ 开始，以完整轨道窗口的逆能隙作预条件。使用 `--distributed` 时，双中心导数、传给 LibRI 的两组密度和返回的交换势均按 AO 行列分块，局部力收缩后按原子归约。[两种 MPI 模式](../README.md#分布式网格ri-和-ao-矩阵)
 
 在 23 带纯 KS 基态、2 个活性空轨道及 2 个根上，双 rank 各处理 $4\times19$ 个 Hessian 列中的 38 列及 1 个激发根。实际记录到每个 rank 各调用 42 次 `apply_exchange`，分别调用 3、2 次 `exchange_force`，其中 rank 0 多计算一次基态交换力。下表为两根所有原子和 Cartesian 分量的最大绝对差，单位 eV/Å。两种 BLAS 均设为单线程。在两个 rank 的 Gint 和 LibRI 原生并行区内，`omp_get_num_threads()` 均测得与指定 OpenMP 线程数相符的工作组。[串并行对照脚本](test/verify_mpi.py)
 

@@ -12,7 +12,7 @@ import numpy as np
 from abacus_io import require_core_free_pseudo, save_result
 from bloch import FourierGrid, k_partners, reduced_coordinate
 from xc import derivatives_lda, gga_response, hse_derivatives, pbe_derivatives
-from lr.domain import collective_roots, dense_roots
+from lr.solvers import casida_roots
 from lr.parallel import root_call
 from lr.periodic_orbitals import PeriodicOrbitals
 
@@ -158,12 +158,10 @@ class FiniteQTDA:
         # One FFT response per pair suffices for a local kernel. Bound both the
         # dense Hamiltonian size and number of field evaluations for automatic selection.
         if self.exchange is None and n <= 1024 and n*np.prod(self.g.mesh) <= 64*1024**2:
-            matrix = self._local_matrix()
-            energies, x, residuals = root_call(self.g.comm, lambda: dense_roots(matrix, count))
+            hamiltonian = self._local_matrix()
         else:
-            energies, x, residuals = collective_roots(self.g.comm, self.apply, n, count, tol, dtype=complex)
-        if not np.isfinite(residuals).all() or max(residuals) > max(10*tol, 1e-11):
-            raise RuntimeError(f"TDA residual {max(residuals):.3g} Ry exceeds tolerance")
+            hamiltonian = self.apply
+        energies, x, residuals = casida_roots(hamiltonian, self.gaps, count, tol, comm=self.g.comm, dtype=complex)
         return TDARoots(self, energies, x, residuals)
 
 

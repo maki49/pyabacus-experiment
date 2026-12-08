@@ -2,7 +2,9 @@
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.sparse.linalg import LinearOperator, gmres
+from scipy.sparse.linalg import LinearOperator
+
+from linalg import solve_linear
 
 from bloch import k_partners
 from .fields import FourierGrid, density_pair, project
@@ -124,10 +126,11 @@ class WaveVector:
 
         iterations = []
         op = LinearOperator((s.size, s.size), matvec=matvec, dtype=complex)
-        coeff, info = gmres(op, rhs.ravel(), rtol=tol, atol=tol*1e-3, callback=iterations.append,
-                            callback_type="pr_norm")
-        if info:
-            raise RuntimeError(f"Screening failed for atom {atom}, direction {axis}, GMRES info={info}")
+        try:
+            coeff = solve_linear(op, rhs.ravel(), method="gmres", initial_guess=np.zeros(s.size, dtype=rhs.dtype),
+                                 tol=tol, atol=tol*1e-3, callback=iterations.append)
+        except RuntimeError as error:
+            raise RuntimeError(f"Screening failed for atom {atom}, direction {axis}: {error}") from error
         dp = coeff.reshape(s.shape)
         n = self.normalize_response(basis_density + self.density(dp))
         field, b = self.response_potential(n, ionic, fixed)

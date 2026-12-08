@@ -3,12 +3,11 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-from scipy.linalg import eigh, solve
 from abacus_io import load_orbitals, read_gamma_wavefunctions, read_stru, read_upf_header
 
 from lr.hybrid_tda import WaterTDA
 from xc import HSE_SIGMA_FLOOR, gga_response, gga_third_response, hse_coefficients
-from lr.domain import collective_roots, collective_z
+from lr.solvers import casida_roots, solve_z
 from lr.parallel import get_comm, map_tasks, root_call
 from lr.lda_force import BOHR_ANG, RY_EV, ForceResult, ion_force, grid_derivatives
 
@@ -127,14 +126,14 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
         return h, v
 
     if distributed:
-        def hessian_action(x):
+        def hessian(x):
             dm = cr[:, :no] @ x.reshape(no, nv) @ cc[:, no:].T
             hx = mo_exchange(dm)
             local_h = mo(local.gs_response(grid.density(dm)))
             return gaps*x + (4*local_h + alpha*(hx+hx.T))[:no, no:].ravel()
 
-        roots, vectors, _ = collective_roots(comm, lambda x: system.apply(x, exx),
-                                              system.gaps.size, nroots, 1e-12)
+        def tda(x):
+            return system.apply(x, exx)
     else:
         columns = map_tasks(comm, no*nv, response_column)
         hessian = np.column_stack([h for h, _ in columns])
@@ -144,7 +143,7 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
         tda[np.diag_indices_from(tda)] += system.gaps.ravel()
         np.testing.assert_allclose(tda, tda.T, atol=3e-10, rtol=0.)
         np.testing.assert_allclose(hessian, hessian.T, atol=3e-8, rtol=0.)
-        roots, vectors = root_call(comm, lambda: eigh(tda, subset_by_index=(0, nroots-1)))
+    roots, vectors, _ = casida_roots(tda, system.gaps, nroots, 1e-12, comm=comm)
 
     def excited_state(root):
         vector = vectors[:, root]
@@ -181,8 +180,7 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
             t[omitted, kept] = t[kept, omitted].T
             g, _ = orbital_gradient(t)
         rhs = (g-g.T)[:no, no:].ravel()
-        z = (collective_z(comm, hessian_action, rhs) if distributed
-             else solve(hessian, rhs, assume_a='sym'))
+        z = solve_z(hessian, rhs, gaps, comm=comm)
         t[:no, no:] = z.reshape(no, nv)/2
         t[no:, :no] = t[:no, no:].T
         g, vh = orbital_gradient(t)

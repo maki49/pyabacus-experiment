@@ -8,6 +8,7 @@ from pyabacus.ModuleGint import GridIntegrator, LocalIonicPotential
 from scipy.constants import physical_constants
 
 from electrostatics import ion_force
+from linalg import hermitian_eigenpairs
 from xc import derivatives_lda
 from .fields import FourierGrid
 from .two_center import BlochIntegrals
@@ -122,7 +123,7 @@ def phonon_modes(phi, masses, vertices, frequency_floor=1e-6):
     mass_au = np.repeat(masses, 3) * physical_constants["atomic mass constant"][0] / physical_constants["electron mass"][0]
     inv = 1/np.sqrt(mass_au)
     dynamical = (inv[:, None] * phi * inv) / 2  # Ry to Hartree
-    omega2, modes = np.linalg.eigh(dynamical)
+    omega2, modes, _ = hermitian_eigenpairs(dynamical, n, method="eigh")
     roundoff = len(omega2)*np.finfo(float).eps*np.max(abs(omega2))
     omega2[abs(omega2) <= roundoff] = 0.
     omega = np.sign(omega2)*np.sqrt(abs(omega2))

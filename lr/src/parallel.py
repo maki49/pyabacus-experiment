@@ -100,77 +100,44 @@ def configure_device(comm, device):
             raise RuntimeError(message)
 
 
-def lowest_roots_mpi(comm, matvec, gaps, nroots, tol):
-    """Solve the replicated transition problem, distributing independent operator applications."""
-    from scipy.linalg import eigh
-    from scipy.sparse.linalg import LinearOperator, eigsh, lobpcg
-    import warnings
+def collective_solver(comm, action, solve):
+    """Drive the SciPy solver on rank zero; each matvec is evaluated collectively."""
+    def evaluate(x):
+        try:
+            value = action(x)
+            error = None
+        except Exception as exc:
+            value, error = None, f"rank {comm.rank}: {type(exc).__name__}: {exc}"
+        for error in comm.allgather(error):
+            if error is not None:
+                raise RuntimeError(error)
+        return value
 
-    gaps = np.asarray(gaps).ravel()
-    n = gaps.size
-    if not isinstance(nroots, (int, np.integer)) or not 1 <= nroots <= n:
-        raise ValueError('nroots must be an integer within the transition space')
-    if not np.isfinite(tol) or tol <= 0:
-        raise ValueError('the eigensolver tolerance must be positive and finite')
-
-    # LOBPCG falls back to a full solve at this block-to-dimension ratio.
-    if n <= 5*nroots:
-        def column(i):
-            x = np.zeros(n)
-            x[i] = 1.
-            return matvec(x)
-
-        columns = map_tasks(comm, n, column)
-
-        def diagonalize():
-            matrix = np.column_stack(columns)
-            roots, vectors = eigh(matrix, subset_by_index=(0, nroots-1))
-            residual = np.linalg.norm(matrix @ vectors - vectors*roots, axis=0)
-            return roots, vectors, residual
-
-        return root_call(comm, diagonalize)
-
-    def evaluate(block):
-        columns = map_tasks(comm, block.shape[1], lambda j: matvec(block[:, j]))
-        return np.column_stack(columns)
-
-    if comm.rank != 0:
+    def driver():
+        def apply(x):
+            comm.bcast(x, root=0)
+            return evaluate(x)
+        try:
+            return solve(apply)
+        finally:
+            comm.bcast(None, root=0)
+    if comm is None or comm.size == 1:
+        return solve(action)
+    if comm.rank:
         while True:
-            block = comm.bcast(None, root=0)
-            if block is None:
+            x = comm.bcast(None, root=0)
+            if x is None:
                 break
             try:
-                evaluate(block)
+                evaluate(x)
             except RuntimeError:
-                # The driver receives the same task error and releases every worker below.
+                # The driver also received the error and will broadcast the stop marker.
                 continue
-        return root_call(comm, None)
+    return root_call(comm, driver)
 
-    def iterate():
-        def apply(x):
-            block = np.asarray(x).reshape(n, -1)
-            if comm.size > 1:
-                comm.bcast(block, root=0)
-            result = evaluate(block)
-            return result[:, 0] if x.ndim == 1 else result
 
-        operator = LinearOperator((n, n), matvec=apply, matmat=apply, dtype=float)
-        try:
-            # Extra trial vectors let multiple ranks work even for a single requested root.
-            block_size = max(nroots, min(comm.size, n//5))
-            guess = np.random.default_rng(0).standard_normal((n, block_size))
-            guess[np.argsort(gaps)[:block_size], np.arange(block_size)] += np.sqrt(n)
-            with warnings.catch_warnings():
-                warnings.filterwarnings('ignore', message=r'Exited .*', category=UserWarning)
-                roots, vectors = lobpcg(operator, guess, largest=False, tol=tol, maxiter=200)
-            roots, vectors = roots[:nroots], vectors[:, :nroots]
-            residual = np.linalg.norm(apply(vectors)-vectors*roots, axis=0)
-            if np.any(residual > max(tol, 50*np.finfo(float).eps)) or not np.isfinite(residual).all():
-                roots, vectors = eigsh(operator, k=nroots, which='SA', tol=tol, v0=np.arange(1., n+1))
-                residual = np.linalg.norm(apply(vectors)-vectors*roots, axis=0)
-            return roots, vectors, residual
-        finally:
-            if comm.size > 1:
-                comm.bcast(None, root=0)
-
-    return root_call(comm, iterate)
+def lowest_roots_mpi(comm, matvec, gaps, nroots, tol):
+    """Replicated Gamma operator, with trial columns distributed across ranks."""
+    from lr.solvers import casida_roots
+    gaps = np.atleast_2d(gaps)
+    return casida_roots(matvec, gaps, nroots, tol, comm=comm, independent=True)

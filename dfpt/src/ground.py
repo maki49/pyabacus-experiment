@@ -6,7 +6,7 @@ from pyabacus.ModuleGint import LocalIonicPotential
 
 from abacus_io import (cell_geometry, load_orbitals, read_charge_mesh, read_gamma_wavefunctions,
                        read_input, read_k_mesh, read_k_wavefunctions, read_stru, read_upf_header)
-from electrostatics import derivatives_lda
+from xc import derivatives_lda
 from .fields import FourierGrid, density_pair, project, sample_bloch
 from .two_center import BlochIntegrals, TwoCenter
 

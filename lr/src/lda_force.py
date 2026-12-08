@@ -10,7 +10,8 @@ from pyabacus.ModuleGint import LocalIonicPotential
 from abacus_io import (cell_geometry, load_orbitals, read_charge_mesh,
                        read_gamma_wavefunctions, read_input, read_stru, read_upf_header)
 from scipy.linalg import eigh, solve
-from electrostatics import derivatives_lda, ion_force
+from electrostatics import ion_force
+from xc import derivatives_lda
 
 from lr.domain import GridDomain, collective_roots, collective_z
 from lr.parallel import get_comm, map_tasks, root_call

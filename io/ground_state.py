@@ -104,3 +104,13 @@ def read_k_mesh(output):
     if not np.all(np.isfinite(data)) or np.any(data[:, 3] <= 0):
         raise ValueError("Expected finite k points and positive weights")
     return data[:, :3], data[:, 3] / data[:, 3].sum()
+
+
+def require_core_free_pseudo(path):
+    """Local XC response uses the valence ground-state density."""
+    flag = read_upf_header(path).get("core_correction", "").strip().lower()
+    if flag in ("f", "false", ".false.", "0"):
+        return
+    if flag in ("t", "true", ".true.", "1"):
+        raise ValueError(f"NLCC response requires the core density for fxc: {path}")
+    raise ValueError(f"Cannot verify the core_correction flag in the UPF header: {path}")

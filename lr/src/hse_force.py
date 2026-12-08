@@ -6,7 +6,8 @@ import numpy as np
 from scipy.linalg import eigh, solve
 from abacus_io import load_orbitals, read_gamma_wavefunctions, read_stru, read_upf_header
 
-from lr.hybrid_tda import WaterTDA, hse_coefficients
+from lr.hybrid_tda import WaterTDA
+from xc import HSE_SIGMA_FLOOR, gga_response, gga_third_response, hse_coefficients
 from lr.domain import collective_roots, collective_z
 from lr.parallel import get_comm, map_tasks, root_call
 from lr.lda_force import BOHR_ANG, RY_EV, ForceResult, ion_force, grid_derivatives
@@ -24,42 +25,27 @@ class SemilocalForce:
         vr = np.where(rho > 1e-10, vr, 0.)
         vs = np.where((rho > 1e-6) & (sigma > 1e-20), vs, 0.)
         hartree = self.domain.ifftn(.5*system.coulomb*self.domain.fftn(rho)).real
-        self.gs_potential = hartree + 2*(vr-self.divergence(2*vs[..., None]*system.grad0))
+        self.gs_potential = hartree + 2*(vr-system.divergence(2*vs[..., None]*system.grad0))
         raw = hse_coefficients(rho, sigma, *args, 2, 1e-14)[1:]
         # KernelXC::Purpose::GroundStateResponse retries using the LR floor only on nonfinite raw coefficients.
         self.used_hessian_floor = bool(self.domain.sum(int(not all(np.isfinite(a).all() for a in raw))))
         self.gs_fxc = (system.vs, system.rr, system.rs, system.ss) if self.used_hessian_floor else raw
-        self.kxc = hse_coefficients(rho, np.maximum(sigma, 1e-6), *args, 3, 1e-14)[5:]
+        self.kxc = hse_coefficients(rho, np.maximum(sigma, HSE_SIGMA_FLOOR), *args, 3, 1e-14)[5:]
         if self.domain.sum(int(not all(np.isfinite(a).all() for a in self.kxc))):
             raise FloatingPointError('Nonfinite HSE third derivative')
-        self.jacobian = sigma > 1e-6
-
-    def divergence(self, vector):
-        dot = np.sum(self.system.ig*self.domain.fftn(vector), axis=-1)
-        return self.domain.ifftn(dot).real
+        self.jacobian = sigma > HSE_SIGMA_FLOOR
 
     def gs_response(self, rho):
-        vs, rr, rs, ss = self.gs_fxc
-        g = self.system.grad0
-        rg = self.domain.fftn(rho)
-        h = self.system.gradient(rg)
-        t = np.sum(g*h, axis=-1)
-        v = self.domain.ifftn(.5*self.system.coulomb*rg).real
-        vector = (2*rs*rho + 4*ss*t)[..., None]*g + 2*vs[..., None]*h
-        return v + 2*(rr*rho + 2*rs*t - self.divergence(vector))
+        spectrum = self.domain.fftn(rho)
+        grad = self.system.gradient(spectrum)
+        hartree = self.domain.ifftn(.5*self.system.coulomb*spectrum).real
+        return hartree + 2*gga_response(rho, grad, self.system.grad0, self.gs_fxc, self.system.divergence)
 
     def third(self, density):
-        rrr, rrs, rss, sss = self.kxc
-        rs, ss = self.system.rs, self.system.ss
-        g = self.system.grad0
-        h = self.system.gradient(self.domain.fftn(density))
-        t = np.sum(g*h, axis=-1)
-        q = np.sum(h*h, axis=-1)
-        a = rrr*density**2 + 4*rrs*density*t + 4*rss*t**2 + 2*rs*q
-        # The floor acts only on Libxc's sigma argument. Explicit grad(rho) factors still vary below it.
-        w = (2*rrs*density**2 + 8*rss*density*t + 8*sss*t**2 + 4*ss*q)*self.jacobian
-        vector = w[..., None]*g + (4*rs*density + 8*ss*t)[..., None]*h
-        return 4*(a-self.divergence(vector))
+        grad = self.system.gradient(self.domain.fftn(density))
+        fxc = self.system.vs, self.system.rr, self.system.rs, self.system.ss
+        return 4*gga_third_response(density, grad, self.system.grad0, fxc, self.kxc,
+                                    self.jacobian, self.system.divergence)
 
 
 def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cpu', comm=None, distributed=False, exchange_device=None):

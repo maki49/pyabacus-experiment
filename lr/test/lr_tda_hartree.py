@@ -1,47 +1,20 @@
 """Replay the closed-shell Gamma water TDA example using pyabacus, NumPy FFTs and SciPy."""
 
 import argparse
-import ctypes as ct
-from ctypes.util import find_library
 from pathlib import Path
 
 import numpy as np
 from scipy.sparse.linalg import LinearOperator, eigsh
 from abacus_io import cell_geometry, load_orbitals, read_charge_mesh, read_gamma_wavefunctions, read_input, read_stru
 
+from xc import derivatives_lda
 from lr.domain import GridDomain, collective_roots
 from lr.parallel import get_comm, lowest_roots_mpi, root_call
 
 
 def lda_kernel(density, libxc_path):
     """Unpolarized Slater exchange and Perdew-Zunger correlation, in Hartree units."""
-    library = libxc_path or find_library("xc")
-    if not library:
-        raise ValueError("Supply --libxc pointing to the libxc used by ABACUS")
-    xc = ct.CDLL(str(library))
-    array = np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")
-    xc.xc_func_alloc.restype = ct.c_void_p
-    xc.xc_func_init.argtypes = (ct.c_void_p, ct.c_int, ct.c_int)
-    xc.xc_lda_fxc.argtypes = (ct.c_void_p, ct.c_size_t, array, array)
-    xc.xc_func_end.argtypes = (ct.c_void_p,)
-    xc.xc_func_free.argtypes = (ct.c_void_p,)
-    kernel = np.zeros_like(density)
-    for identifier in (1, 9):  # XC_LDA_X, XC_LDA_C_PZ
-        functional = xc.xc_func_alloc()
-        if not functional:
-            raise MemoryError("Libxc functional allocation failed")
-        try:
-            if xc.xc_func_init(functional, identifier, 1) != 0:
-                raise ValueError(f"Libxc could not initialize functional {identifier}")
-            try:
-                component = np.empty_like(density)
-                xc.xc_lda_fxc(functional, density.size, density, component)
-                kernel += component
-            finally:
-                xc.xc_func_end(functional)
-        finally:
-            xc.xc_func_free(functional)
-    return kernel
+    return derivatives_lda(density, libxc_path, order=2, density_threshold=None)[1]
 
 
 def run(repo, work, libxc_path, *, comm=None, distributed=False):

@@ -1,8 +1,6 @@
 """Closed-shell real Gamma TDA with LibRI exchange and a Libxc HSE06 response."""
 
 import argparse
-import ctypes as ct
-from ctypes.util import find_library
 from pathlib import Path
 
 import numpy as np
@@ -11,83 +9,8 @@ from scipy.sparse.linalg import LinearOperator, eigsh
 from lr.domain import GridDomain, collective_roots
 from lr.parallel import configure_device, get_comm, lowest_roots_mpi, root_call
 from abacus_io import (cell_geometry, load_orbitals, read_charge_mesh, read_gamma_wavefunctions,
-                       read_input, read_stru, read_upf_header)
-
-
-def _gga_coefficients(rho, sigma, functional, parameters, libxc, order, density_threshold):
-    """Unpolarized Libxc GGA derivatives at the supplied rho and sigma, in Hartree."""
-    if order not in (1, 2, 3):
-        raise ValueError("GGA derivative order must be 1, 2 or 3")
-    lib = ct.CDLL(str(libxc or find_library("xc") or "libxc.so"))
-    array = np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")
-    lib.xc_func_alloc.restype = ct.c_void_p
-    lib.xc_func_init.argtypes = (ct.c_void_p, ct.c_int, ct.c_int)
-    lib.xc_func_get_info.argtypes = (ct.c_void_p,)
-    lib.xc_func_get_info.restype = ct.c_void_p
-    lib.xc_func_info_get_n_ext_params.argtypes = (ct.c_void_p,)
-    lib.xc_func_info_get_flags.argtypes = (ct.c_void_p,)
-    lib.xc_func_set_ext_params.argtypes = (ct.c_void_p, array)
-    lib.xc_func_set_dens_threshold.argtypes = (ct.c_void_p, ct.c_double)
-    lib.xc_gga_vxc.argtypes = (ct.c_void_p, ct.c_size_t, array, array, array, array)
-    lib.xc_gga_fxc.argtypes = (ct.c_void_p, ct.c_size_t, array, array, array, array, array)
-    lib.xc_gga_kxc.argtypes = (ct.c_void_p, ct.c_size_t, array, array, array, array, array, array)
-    lib.xc_func_end.argtypes = (ct.c_void_p,)
-    lib.xc_func_free.argtypes = (ct.c_void_p,)
-    func = lib.xc_func_alloc()
-    if not func:
-        raise MemoryError("Libxc functional allocation failed")
-    outputs = [np.empty_like(rho) for _ in range((2, 5, 9)[order-1])]
-    try:
-        if lib.xc_func_init(func, functional, 1) != 0:
-            raise RuntimeError(f"Libxc failed to initialize functional {functional}")
-        try:
-            if parameters is not None:
-                if lib.xc_func_info_get_n_ext_params(lib.xc_func_get_info(func)) != len(parameters):
-                    raise RuntimeError("Unexpected Libxc external parameter count")
-                lib.xc_func_set_ext_params(func, parameters)
-            lib.xc_func_set_dens_threshold(func, density_threshold)
-            lib.xc_gga_vxc(func, rho.size, rho, sigma, *outputs[:2])
-            if order >= 2:
-                lib.xc_gga_fxc(func, rho.size, rho, sigma, *outputs[2:5])
-            if order == 3:
-                if not lib.xc_func_info_get_flags(lib.xc_func_get_info(func)) & (1 << 3):
-                    raise ValueError("The HSE force needs Libxc compiled with KXC support")
-                lib.xc_gga_kxc(func, rho.size, rho, sigma, *outputs[5:])
-        finally:
-            lib.xc_func_end(func)
-    finally:
-        lib.xc_func_free(func)
-    return outputs
-
-
-def hse_coefficients(rho, sigma, alpha, omega, libxc, order, density_threshold):
-    return _gga_coefficients(rho, sigma, 428, np.array([alpha, omega, omega]), libxc, order, density_threshold)
-
-
-def pbe_derivatives(rho, sigma, libxc):
-    """PBE exchange and correlation with the unpolarized LR density threshold."""
-    x = _gga_coefficients(rho, sigma, 101, None, libxc, 2, 1e-14)
-    c = _gga_coefficients(rho, sigma, 130, None, libxc, 2, 1e-14)
-    return tuple(left+right for left, right in zip(x[1:], c[1:]))
-
-
-def hse_derivatives(rho, sigma, alpha, omega, libxc):
-    """ABACUS LR: evaluate HSE06 response coefficients at the regularized sigma."""
-    _, vs, rr, rs, ss = hse_coefficients(rho, np.maximum(sigma, 1e-6),
-                                          alpha, omega, libxc, 2, 1e-14)
-    if any(not np.isfinite(field).all() for field in (vs, rr, rs, ss)):
-        raise FloatingPointError("Non-finite Libxc HSE response coefficients")
-    return vs, rr, rs, ss
-
-
-def require_core_free_pseudo(path):
-    """Local XC response uses the valence ground-state density."""
-    flag = read_upf_header(path).get("core_correction", "").strip().lower()
-    if flag in ("f", "false", ".false.", "0"):
-        return
-    if flag in ("t", "true", ".true.", "1"):
-        raise ValueError(f"NLCC response requires the core density for fxc: {path}")
-    raise ValueError(f"Cannot verify the core_correction flag in the UPF header: {path}")
+                       read_input, read_stru, require_core_free_pseudo)
+from xc import gga_response, hse_coefficients, hse_derivatives, pbe_derivatives
 
 
 class WaterTDA:
@@ -213,15 +136,15 @@ class WaterTDA:
     def gradient(self, spectrum):
         return self.domain.ifftn(self.ig*spectrum[..., None]).real
 
+    def divergence(self, flux):
+        return self.domain.ifftn(np.sum(self.ig*self.domain.fftn(flux), axis=-1)).real
+
     def local_potential(self, rho):
         rg = self.domain.fftn(rho)
         potential = self.domain.ifftn(self.coulomb*rg).real
         if self.kernel == "hse":
             grad = self.gradient(rg)
-            dot = np.sum(self.grad0*grad, axis=-1)
-            w = self.grad0*(2*self.rs*rho + 4*self.ss*dot)[..., None] + 2*self.vs[..., None]*grad
-            div = self.domain.ifftn(np.sum(self.ig*self.domain.fftn(w), axis=-1)).real
-            potential += 4*(self.rr*rho + 2*self.rs*dot - div)
+            potential += 4*gga_response(rho, grad, self.grad0, (self.vs, self.rr, self.rs, self.ss), self.divergence)
         return potential
 
     def local_response(self, p):

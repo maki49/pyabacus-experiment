@@ -1,5 +1,7 @@
 # 从 Python 调用 ABACUS 积分
 
+LR 和 DFPT 共用 `xc`。它返回 Hartree 单位的非自旋极化 Libxc 导数，并在 Γ 点和有限动量使用同一个 GGA 核收缩。调用方提供对应波矢的梯度、散度，另行处理自旋因子和 Ry 单位换算。[Libxc 导数](xc/libxc.py) · [格点响应](xc/response.py)
+
 DFPT 和 LR 的求解代码分别在 `dfpt/src/` 和 `lr/src/`，Python 接口沿用 `dfpt.run`、`lr.finite_q` 等模块名。单元测试、原生对照脚本和 Si 的 C++ probe 在各自的 `test/` 目录。从仓库根目录运行 `.venv/bin/python -m unittest discover` 可收集两套单元测试。独立数值验收按模块运行，例如 `python -m dfpt.test.verify_h2 --help` 和 `python -m lr.test.verify_finite_q --help`。
 
 ## 独立 LR-TDDFT 算例

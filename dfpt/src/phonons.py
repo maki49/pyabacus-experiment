@@ -7,7 +7,8 @@ import numpy as np
 from pyabacus.ModuleGint import GridIntegrator, LocalIonicPotential
 from scipy.constants import physical_constants
 
-from electrostatics import derivatives_lda, ion_force
+from electrostatics import ion_force
+from xc import derivatives_lda
 from .fields import FourierGrid
 from .two_center import BlochIntegrals
 

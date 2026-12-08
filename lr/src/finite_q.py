@@ -9,11 +9,10 @@ import sys
 
 import numpy as np
 
-from abacus_io import save_result
+from abacus_io import require_core_free_pseudo, save_result
 from bloch import FourierGrid, k_partners, reduced_coordinate
-from electrostatics import derivatives_lda
+from xc import derivatives_lda, gga_response, hse_derivatives, pbe_derivatives
 from lr.domain import collective_roots, dense_roots
-from lr.hybrid_tda import hse_derivatives, pbe_derivatives, require_core_free_pseudo
 from lr.parallel import root_call
 from lr.periodic_orbitals import PeriodicOrbitals
 
@@ -99,12 +98,10 @@ class FiniteQTDA:
         if self.fx is not None:
             v += 4*self.fx*density
         if self.gga is not None:
-            vs, rr, rs, ss = self.gga
             grad = fft.field(self.ig*spectrum[..., None])
-            dot = np.sum(self.grad0*grad, axis=-1)
-            flux = self.grad0*(2*rs*density+4*ss*dot)[..., None] + 2*vs[..., None]*grad
-            div = fft.field(np.sum(self.ig*fft.spectrum(flux), axis=-1))
-            v += 4*(rr*density+2*rs*dot-div)
+            def divergence(flux):
+                return fft.field(np.sum(self.ig*fft.spectrum(flux), axis=-1))
+            v += 4*gga_response(density, grad, self.grad0, self.gga, divergence)
         return v
 
     def apply(self, vector):

@@ -53,7 +53,7 @@ t_{kia}(r)=\psi_{ik}^*(r)\psi_{aK}(r),\qquad
 d_q(r)=\sum_{kia}\sqrt{w_k}\,t_{kia}(r)X_{kia}.
 $$
 
-把 $d_q=e^{i q_{\rm cart}\cdot r}\tilde d_q$ 的周期部分作 FFT。Hartree 在 Ry 中的乘子是 $8\pi/|G+q_{\rm cart}|^2$，使用基态电荷截断，只在总波矢为零时置零。非零 $q$ 的 $G=0$ 项参与计算。单重态的 Hartree 响应另乘 2。PBE/HSE 中对响应密度求梯度和对响应通量求散度都用 $i(G+q_{\rm cart})$，基态密度梯度用 $iG$。[FFT 与 Bloch 相位](../bloch.py) · [Libxc 导数](src/hybrid_tda.py)
+把 $d_q=e^{i q_{\rm cart}\cdot r}\tilde d_q$ 的周期部分作 FFT。Hartree 在 Ry 中的乘子是 $8\pi/|G+q_{\rm cart}|^2$，使用基态电荷截断，只在总波矢为零时置零。非零 $q$ 的 $G=0$ 项参与计算。单重态的 Hartree 响应另乘 2。PBE/HSE 中对响应密度求梯度和对响应通量求散度都用 $i(G+q_{\rm cart})$，基态密度梯度用 $iG$。[FFT 与 Bloch 相位](../bloch.py) · [Libxc 导数](../xc/libxc.py)
 
 记单重态局域响应势为 $v_q[d]$。它包含上述 Hartree 项和选定泛函的绝热 XC 响应，本地密度核以 Hartree 给出时，LDA 项为 $4f_{\rm xc}(r)d_q(r)$。最终作用是
 

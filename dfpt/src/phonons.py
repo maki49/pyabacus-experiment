@@ -7,11 +7,11 @@ import numpy as np
 from pyabacus.ModuleGint import GridIntegrator, LocalIonicPotential
 from scipy.constants import physical_constants
 
+from ao import BlochIntegrals, density as ao_density, fvl, pack_density
 from electrostatics import ion_force
 from linalg import hermitian_eigenpairs
 from xc import derivatives_lda
 from .fields import FourierGrid
-from .two_center import BlochIntegrals
 
 
 class ForceResponse:
@@ -68,13 +68,8 @@ class ForceResponse:
         g = self.g
         ints = BlochIntegrals(g.tables, self.lattice, sites, self.species, self.super_k)
         grid = GridIntegrator(self.lattice, sites, self.species, g.basis, self.mesh)
-        layout = grid.block_layout
-        packed = np.empty(sum(n*m for _, _, _, _, n, m in layout))
-        for i, j, R, start, n, m in layout:
-            phase = np.exp(-2j*np.pi*(self.super_k @ R))
-            block = np.einsum("k,kij->ij", phase, p[:, ints.slices[i], ints.slices[j]])
-            packed[start:start+n*m] = block.real.ravel()
-        rho = grid.cal_gint_rho(packed, symmetric=True)
+        packed = pack_density(grid, p, ints.offsets, kpoints=self.super_k)
+        rho = ao_density(grid, packed, symmetric=True, packed=True)
         ne = g.ne*len(self.cells)
         normalized = rho*(ne/(grid.grid_weight*rho.sum()))
         ions = LocalIonicPotential(self.lattice, sites, self.species, self.mesh, g.upf,
@@ -82,7 +77,7 @@ class ForceResponse:
         vxc, = derivatives_lda(normalized, g.libxc, order=1, density_cutoff=1e-10)
         v = ions.field + self.fft.hartree(normalized).real.reshape(self.mesh) + 2*vxc
         force = (ion_force(self.lattice, sites, self.charges) + ions.force(normalized)
-                 + grid.cal_gint_fvl(v, packed))
+                 + fvl(grid, v, packed, packed=True))
         for i in range(len(sites)):
             for a in range(3):
                 for k in range(len(self.super_k)):

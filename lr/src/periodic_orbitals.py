@@ -4,34 +4,13 @@ from pathlib import Path
 import re
 
 import numpy as np
-from pyabacus import ModuleBase, ModuleNAO
 from pyabacus.ModuleGint import GridIntegrator
 
 from abacus_io import (cell_geometry, load_orbitals, read_charge_mesh, read_gamma_wavefunctions,
                        read_input, read_k_mesh, read_k_wavefunctions, read_stru)
-from bloch import bloch_tiles, image_phases
+from ao import bloch_tiles, overlap_matrices
 from lr.domain import GridDomain
 from lr.parallel import get_comm
-
-
-def overlap_matrices(basis, lattice, sites, species, kpoints):
-    """S(k) from the native two-center integral. Resamples the supplied radial table."""
-    channels = [basis.orbital_indices(it) for it in species]
-    offsets = np.cumsum([0, *map(len, channels)])
-    radius = basis.rcut_max()
-    ngrid = int(radius/0.01)+1
-    basis.set_transformer(ModuleBase.SphericalBesselTransformer())
-    basis.set_uniform_grid(True, ngrid, 2*radius, "i", True)
-    integrator = ModuleNAO.TwoCenterIntegrator()
-    integrator.tabulate(basis, basis, "S", ngrid, 2*radius)
-    overlaps = np.empty((len(kpoints), offsets[-1], offsets[-1]), complex)
-    for i, bra in enumerate(channels):
-        for j, ket in enumerate(channels):
-            reach = basis.rcut_max(species[i]) + basis.rcut_max(species[j])
-            displacements, phases = image_phases(lattice, sites[j]-sites[i], reach, kpoints)
-            values, _ = integrator.calculate_batch(bra, ket, displacements)
-            overlaps[:, offsets[i]:offsets[i+1], offsets[j]:offsets[j+1]] = np.einsum("kr,rij->kij", phases, values)
-    return overlaps
 
 
 class PeriodicOrbitals:

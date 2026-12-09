@@ -1,15 +1,19 @@
 """Real-Gamma closed-shell HSE06 TDA Z-vector forces from ground-state orbitals and UPFs."""
 import argparse
+from functools import partial
 from pathlib import Path
 
 import numpy as np
-from abacus_io import load_orbitals, read_gamma_wavefunctions, read_stru, read_upf_header
 
+from abacus_io import load_orbitals, read_gamma_wavefunctions, read_stru, read_upf_header
+from ao import density as ao_density, fvl
+from electrostatics import ion_force
+from lr.domain import grid_derivatives
 from lr.hybrid_tda import WaterTDA
-from xc import HSE_SIGMA_FLOOR, gga_response, gga_third_response, hse_coefficients
-from lr.solvers import casida_roots, solve_z
+from lr.lda_force import BOHR_ANG, RY_EV, ForceResult
 from lr.parallel import get_comm, map_tasks, root_call
-from lr.lda_force import BOHR_ANG, RY_EV, ForceResult, ion_force, grid_derivatives
+from lr.solvers import casida_roots, solve_z
+from xc import HSE_SIGMA_FLOOR, gga_response, gga_third_response, hse_coefficients
 
 
 class SemilocalForce:
@@ -84,7 +88,7 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
     dcore = dt+dvnl
     alpha = system.alpha
     gs_dm = (cr*occ)@cc.T
-    rho_raw = grid.density(gs_dm, symmetric=True)
+    rho_raw = ao_density(grid, gs_dm, symmetric=True)
     rho = rho_raw * (occ.sum()/(grid.grid_weight*domain.sum(rho_raw.sum())))
     local = SemilocalForce(system, rho, libxc)
     ionic = LocalIonicPotential(system.lattice, system.positions, system.species, domain.mesh, upf,
@@ -97,15 +101,7 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
     def mo(pot):
         return domain.project(grid, pot, c, c)
 
-    size = 0 if distributed else sum(nr*nc for _, _, _, _, nr, nc in grid.block_layout)
-
-    def basis_force(pot, dm):
-        if distributed:
-            return grid.basis_force(pot, dm)
-        packed = np.empty(size)
-        for i, j, _, pos, nr, nc in grid.block_layout:
-            packed[pos:pos+nr*nc] = dm[offsets[i]:offsets[i+1], offsets[j]:offsets[j+1]].ravel()
-        return domain.sum(grid.cal_gint_fvl(pot, packed))
+    basis_force = partial(fvl, grid, offsets=offsets)
 
     def frozen_force(dm, rho_dm):
         force = -domain.sum(np.einsum('axij,ij->ax', dcore, dm))
@@ -117,7 +113,7 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
     def response_column(index):
         i, a = divmod(index, nv)
         pair = np.outer(cr[:, i], cc[:, no+a])
-        pair_density = grid.density(pair)
+        pair_density = ao_density(grid, pair)
         hx = mo_exchange(pair)
         h = (4*mo(local.gs_response(pair_density)) + alpha*(hx+hx.T))[:no, no:].ravel()
         v = None
@@ -129,7 +125,7 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
         def hessian(x):
             dm = cr[:, :no] @ x.reshape(no, nv) @ cc[:, no:].T
             hx = mo_exchange(dm)
-            local_h = mo(local.gs_response(grid.density(dm)))
+            local_h = mo(local.gs_response(ao_density(grid, dm)))
             return gaps*x + (4*local_h + alpha*(hx+hx.T))[:no, no:].ravel()
 
         def tda(x):
@@ -152,7 +148,7 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
         p = np.zeros((nmo, nmo))
         p[:no, no:] = x
         dm_x = cr@p@cc.T
-        rx = grid.density(dm_x)
+        rx = ao_density(grid, dm_x)
         t = np.zeros_like(p)
         t[:no, :no] = -x@x.T
         t[no:, no:] = x.T@x
@@ -164,7 +160,7 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
 
         def orbital_gradient(rel):
             dm = cr@rel@cc.T
-            vh = local.gs_response(grid.density(dm, symmetric=True))
+            vh = local.gs_response(ao_density(grid, dm, symmetric=True))
             fock = alpha/2 * mo_exchange(dm)
             g = 2*(eps[:, None]*rel + (mo(vh+b_third)+fock)*occ + g_trans)
             return g, vh
@@ -190,7 +186,7 @@ def force_components(repo, work, libxc=None, *, nvirt=None, nroots=2, device='cp
         terms = {
             'transition': basis_force(b_trans, cr @ ((p+p.T)/2) @ cc.T),
             'third_derivative': basis_force(b_third, gs_dm),
-            'relaxed': frozen_force(dm, grid.density(dm, symmetric=True)) + basis_force(local.gs_potential, dm) + basis_force(vh, gs_dm),
+            'relaxed': frozen_force(dm, ao_density(grid, dm, symmetric=True)) + basis_force(local.gs_potential, dm) + basis_force(vh, gs_dm),
             'overlap': domain.sum(np.einsum('axij,ij->ax', ds, edm)),
             'exchange_transition': alpha*exx.exchange_force(dm_x, dm_x),
             'exchange_relaxed': alpha/2*exx.exchange_force(dm, gs_dm),

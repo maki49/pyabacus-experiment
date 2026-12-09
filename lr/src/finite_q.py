@@ -10,6 +10,7 @@ import sys
 import numpy as np
 
 from abacus_io import require_core_free_pseudo, save_result
+from ao import project_field
 from bloch import FourierGrid, k_partners, reduced_coordinate
 from xc import derivatives_lda, gga_response, hse_derivatives, pbe_derivatives
 from lr.solvers import casida_roots
@@ -112,10 +113,10 @@ class FiniteQTDA:
             holes = g.psi[k, :, self.occ]
             electrons = g.psi[K, :, self.virt]
             density += self.sqrtw[k]*np.einsum("pa,pa->p", holes.conj() @ x[k], electrons)
-        field = self.potential(density.reshape(self.fft.phase.shape)).reshape(-1, 1)
+        field = self.potential(density.reshape(self.fft.phase.shape))
         local = np.empty_like(self.gaps, dtype=complex)
         for k, K in enumerate(self.partner):
-            local[k] = self.sqrtw[k]*g.dv*(g.psi[k, :, self.occ].T @ (field*g.psi[K, :, self.virt].conj()))
+            local[k] = self.sqrtw[k]*project_field(g.psi[K, :, self.virt], field, g.psi[k, :, self.occ], g.dv).T
         if self.exchange is not None:
             local += self.alpha*self.exchange.apply(x, self.partner, self.occ, self.virt)
         return (self.gaps*x + g.domain.sum(local)).ravel()

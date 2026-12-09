@@ -75,7 +75,7 @@ F^{\rm explicit}_{I\alpha}
 $$
 这里 $\rho_P(\mathbf G)$ 是 `fftn(grid.density(P))/Ngrid`。传入实际 AO 密度矩阵的格点密度即可，响应密度可以取负；$\mathbf G=0$ 只贡献格点势。`LocalIonicPotential` 调用原生 `vloc_of_g` 生成每种元素的径向表，用 NumPy 完成相位和 FFT。固定 $P$ 时，完整局域力还包含 $\mathcal F(V_\mathrm{ion},P)$，它由原生 `fvl` 计算两个 AO 中心的运动。对有向跃迁矩阵，局域算符使用对称部分。此处两次收缩均已消去 AO 指标；要保留 DFPT 的 AO 矩阵指标，则可以用 `dvlocal` 组装基函数项，用 `vl` 积分单原子的导数势场。[格点和 Fourier 接口](/home/fortneu/abacus/pyabacus-integrals/python/pyabacus/README.md#local-ionic-pseudopotential) · [ABACUS 局域赝势径向变换](https://github.com/deepmodeling/abacus-develop/blob/develop/source/source_pw/module_pwdft/vl_pw.cpp) · [倒空间显式力](https://github.com/deepmodeling/abacus-develop/blob/develop/source/source_pw/module_pwdft/force_pw.cpp) · [保留 AO 指标的组装](https://github.com/deepmodeling/abacus-develop/blob/develop/source/source_lcao/module_operator_lcao/veff_dh.cpp)
 
-用 H₂O 的一个带正负元素的稠密对称密度矩阵，逐原子对照旧的 `dvlk1*_ia*_nao.txt` 收缩结果。力的最大分量为 54.91 Ry/bohr，直接算法的最大偏差为 $6.85\times10^{-8}$ Ry/bohr。逐一用 `ions.derivative_field(I, axis)` 配合 `local_matrix` 和 `dvlocal` 重建 9 个 $23\times23$ 的 AO 导数矩阵，最大逐元差为 $5.09\times10^{-9}$ Ry/Bohr。常规运行和新的 19 点验收均关闭该输出。[完整 AO 矩阵示例](../dfpt/src/local_ionic_dh.py)
+用 H₂O 的一个带正负元素的稠密对称密度矩阵，逐原子对照旧的 `dvlk1*_ia*_nao.txt` 收缩结果。力的最大分量为 54.91 Ry/bohr，直接算法的最大偏差为 $6.85\times10^{-8}$ Ry/bohr。逐一用 `ions.derivative_field(I, axis)` 配合 `local_matrix` 和 `dvlocal` 重建 9 个 $23\times23$ 的 AO 导数矩阵，最大逐元差为 $5.09\times10^{-9}$ Ry/Bohr。常规运行和新的 19 点验收均关闭该输出。[完整 AO 矩阵](../ao/grid.py)
 
 ## 单重态的因子与 Z 方程
 

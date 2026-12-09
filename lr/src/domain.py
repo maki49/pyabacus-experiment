@@ -4,8 +4,9 @@ from math import isqrt
 import numpy as np
 from scipy.sparse.linalg import LinearOperator
 
+from ao import density as ao_density, two_center_derivatives, vlocal
 from linalg import hermitian_eigenpairs
-from lr.parallel import collective_solver
+from lr.parallel import collective_solver, root_call
 from lr.solvers import solve_z
 
 
@@ -83,17 +84,17 @@ class GridDomain:
     def density(self, grid, dm):
         if self.comm is not None:
             dm = dm[np.ix_(grid.rows, grid.cols)]
-        return grid.density(dm)
+        return ao_density(grid, dm)
 
     def orbital_density(self, grid, left, amplitude, right):
         if self.comm is not None:
             left, right = left[grid.rows], right[grid.cols]
-        return grid.density(left @ amplitude @ right.T)
+        return ao_density(grid, left @ amplitude @ right.T)
 
     def project(self, grid, potential, left, right):
         if self.comm is not None:
             left, right = left[grid.rows], right[grid.cols]
-        return self.sum(left.T @ grid.local_matrix(potential) @ right)
+        return self.sum(left.T @ vlocal(grid, potential) @ right)
 
     def ao_axes(self, grid, coeff):
         """Coefficient rows used on either side of a local AO fragment."""
@@ -113,6 +114,14 @@ class GridDomain:
         if self.comm.rank == 0:
             return [(*key, 0, 0, 0) for key in sorted(set().union(*batches))]
         return None
+
+
+def grid_derivatives(comm, distributed, grid, basis, projectors, lattice, sites, species):
+    """Compute local Gamma AO axes on each rank, or broadcast one replicated calculation."""
+    args = basis, projectors, lattice, sites, species
+    if distributed:
+        return two_center_derivatives(*args, grid.block_shapes, grid.rows, grid.cols)
+    return root_call(comm, lambda: two_center_derivatives(*args, grid.block_layout), buffers=True)
 
 
 def dense_roots(matrix, k):

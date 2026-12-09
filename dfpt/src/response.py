@@ -4,10 +4,10 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.sparse.linalg import LinearOperator
 
-from linalg import solve_linear
-
+from ao import density_pair, project_field
 from bloch import k_partners
-from .fields import FourierGrid, density_pair, project
+from linalg import solve_linear
+from .fields import FourierGrid
 
 
 @dataclass
@@ -85,7 +85,7 @@ class WaveVector:
 
     def project_field(self, field):
         g = self.g
-        return np.array([project(g.chi[K], field, g.chi[k], g.dv) for k, K in enumerate(self.partner)])
+        return np.array([project_field(g.chi[K], field, g.chi[k], g.dv) for k, K in enumerate(self.partner)])
 
     def response_potential(self, density, ionic, kb):
         """Return the screened local field and the full fixed-AO operator B(K,k)."""
@@ -110,8 +110,8 @@ class WaveVector:
             eta_minus = -g.grad[k, axis] * mask
             basis_density += g.weights[k] * (density_pair(eta_plus, g.p[k], g.chi[k])
                                              + density_pair(g.chi[K], g.p[K], eta_minus))
-            moving[k] = (core - fixed[k] + project(eta_minus, g.v, g.chi[k], g.dv)
-                         + project(g.chi[K], g.v, eta_plus, g.dv))
+            moving[k] = (core - fixed[k] + project_field(eta_minus, g.v, g.chi[k], g.dv)
+                         + project_field(g.chi[K], g.v, eta_plus, g.dv))
         n0 = self.normalize_response(basis_density)
         _, b0 = self.response_potential(n0, ionic, fixed)
         rhs, _, _ = sternheimer(g, self.partner, moving + b0, s)

@@ -1,9 +1,11 @@
 """Shared Bloch phases, k-mesh pairing and primitive-cell Fourier fields for LR and DFPT."""
 import argparse
 from fractions import Fraction
-from itertools import product
 
 import numpy as np
+
+from ao.grid import bloch_tiles
+from ao.two_center import image_phases, translations
 
 
 def reduced_coordinate(value):
@@ -27,25 +29,6 @@ def k_partners(points, weights, q):
     if len(set(result)) != len(points) or not np.allclose(weights, weights[result], atol=1e-10, rtol=0):
         raise ValueError("Translation by q must permute equally weighted k points")
     return result
-
-
-def translations(lattice, delta, reach):
-    inverse = np.linalg.inv(lattice)
-    frac = delta @ inverse
-    ext = reach * np.linalg.norm(inverse, axis=0)
-    lo = np.ceil(-frac - ext - 1e-12).astype(int)
-    hi = np.floor(-frac + ext + 1e-12).astype(int)
-    for index in product(*(range(a, b+1) for a, b in zip(lo, hi))):
-        r = delta + index @ lattice
-        if np.linalg.norm(r) <= reach:
-            yield index, r
-
-
-def image_phases(lattice, delta, reach, kpoints):
-    neighbors = list(translations(lattice, delta, reach))
-    shifts = np.asarray([shift for shift, _ in neighbors]).reshape(-1, 3)
-    displacements = np.asarray([r for _, r in neighbors], dtype=float).reshape(-1, 3)
-    return displacements, np.exp(2j*np.pi*(kpoints @ shifts.T))
 
 
 class FourierGrid:
@@ -91,17 +74,3 @@ class FourierGrid:
 
     def hartree(self, density):
         return self.field(self.kernel*self.spectrum(density.reshape(self.phase.shape))).ravel()
-
-
-def bloch_tiles(grid, kpoints, *, gradients=False):
-    """Sum image-resolved native Gint samples in the ABACUS cell gauge on this rank."""
-    for tile in grid.tiles(512, gradients=gradients):
-        size = tile.points.stop-tile.points.start
-        chi = np.zeros((len(kpoints), size, grid.nao), complex)
-        grad = np.zeros((len(kpoints), 3, size, grid.nao), complex) if gradients else None
-        for image in tile.images:
-            phase = np.exp(2j*np.pi*(kpoints @ image.translation))
-            chi[:, :, image.orbitals] += phase[:, None, None]*image.values
-            if gradients:
-                grad[:, :, :, image.orbitals] += phase[:, None, None, None]*image.gradients
-        yield tile.points, chi, grad

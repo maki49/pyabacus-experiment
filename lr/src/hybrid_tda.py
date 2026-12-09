@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 from scipy.sparse.linalg import LinearOperator
 
+from ao import density as ao_density, vlocal
 from linalg import hermitian_eigenpairs
 from lr.domain import GridDomain
 from lr.solvers import casida_roots
@@ -82,7 +83,7 @@ class WaterTDA:
         self.omega = float(inp["exx_erfc_omega"]) if self.kernel == "hse" else 0.
         if self.kernel == "hse":
             row, col = self.domain.ao_axes(self.grid, self.occ)
-            rho = self.grid.density(2*row @ col.T, symmetric=True)
+            rho = ao_density(self.grid, 2*row @ col.T, symmetric=True)
             rho *= occupations.sum() / (self.domain.sum(rho.sum())*self.grid.grid_weight)
             self.grad0 = self.gradient(self.domain.fftn(rho))
             sigma = np.sum(self.grad0**2, axis=-1)
@@ -151,7 +152,7 @@ class WaterTDA:
 
     def local_response(self, p):
         pot = self.local_potential(self.domain.density(self.grid, p))
-        local = self.grid.local_matrix(pot)
+        local = vlocal(self.grid, pot)
         if self.distributed:
             full = np.zeros((self.grid.nao, self.grid.nao))
             full[np.ix_(self.grid.rows, self.grid.cols)] = local
@@ -163,8 +164,8 @@ class WaterTDA:
         occ = self.occ[self.grid.rows] if self.distributed else self.occ
         virt = self.virt[self.grid.cols] if self.distributed else self.virt
         p = occ @ amplitude @ virt.T
-        potential = self.local_potential(self.grid.density(p))
-        h = self.grid.local_matrix(potential) + self.alpha*exchange.apply_exchange(p)
+        potential = self.local_potential(ao_density(self.grid, p))
+        h = vlocal(self.grid, potential) + self.alpha*exchange.apply_exchange(p)
         return (self.gaps*amplitude + self.domain.sum(occ.T @ h @ virt)).ravel()
 
     def linear_operator(self, exchange):

@@ -26,9 +26,9 @@ export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 
 | 步骤 | 实现 |
 | --- | --- |
-| 原胞基态 | Gint 对原始轨道做格点插值。双中心表使用单独的径向函数副本构造 $S,T$ 和轨道–KB 重叠。重建密度、局域势和 $H$，检查 $C^\dagger S C$ 和 $HC-SC\varepsilon$。[基态](src/ground.py) · [双中心 Bloch 和](src/two_center.py) |
+| 原胞基态 | Gint 对原始轨道做格点插值。双中心表使用单独的径向函数副本构造 $S,T$ 和轨道–KB 重叠。重建密度、局域势和 $H$，检查 $C^\dagger S C$ 和 $HC-SC\varepsilon$。[基态](src/ground.py) · [双中心 Bloch 和](../ao/two_center.py) |
 | 每个原子、每个笛卡尔方向 | 移动轨道和投影子导数给出 $H^{(1)},S^{(1)}$ 中的显式项。在完整广义本征基的空带空间分别解正向和伴随 Sternheimer 方程，由两端投影及占据子空间度量项重建 $\delta P,\delta W$。GMRES 求解线性化屏蔽自洽方程。[一阶方程](src/response.py) |
-| 固定平衡轨道顶角 | `WaveVector.response_potential` 在自洽及最终投影中共用。对 $e^{-i\mathbf q\cdot\mathbf r}\delta n$ 做 FFT，以 $8\pi/\lvert\mathbf G+\mathbf q\rvert^2$ 求解 Ry 单位的 Hartree 响应；拼合 XC、局域和非局域赝势后计算 $D=C_{k+q}^\dagger B C_k$。[复网格与投影](src/fields.py) · [算符组装](src/response.py) |
+| 固定平衡轨道顶角 | `WaveVector.response_potential` 在自洽及最终投影中共用。对 $e^{-i\mathbf q\cdot\mathbf r}\delta n$ 做 FFT，以 $8\pi/\lvert\mathbf G+\mathbf q\rvert^2$ 求解 Ry 单位的 Hartree 响应；拼合 XC、局域和非局域赝势后计算 $D=C_{k+q}^\dagger B C_k$。[复格点场](src/fields.py) · [Bloch 轨道投影](../ao/grid.py) · [算符组装](src/response.py) |
 | 力响应与声子 | 在相容超胞内，沿一阶解给定的 $(u,\delta P,\delta W)$ 评估两次 KS 力，中心差分得到每一列力常数。每次评估包括重叠 Pulay、动能、非局域、局域势、轨道梯度、Hartree、XC 和 Ewald 贡献。质量加权后对角化，使用相同的声子本征矢收缩 $D$。[力常数与按模投影](src/phonons.py) |
 
 NPZ 采用零基索引，位移相位为 $e^{2\pi i\mathbf q\cdot\mathbf R}$，$\mathbf R$ 是整数晶胞平移。波函数规范沿用 ABACUS 保存的 $C$。

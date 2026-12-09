@@ -6,9 +6,9 @@ from pyabacus.ModuleGint import LocalIonicPotential
 
 from abacus_io import (cell_geometry, load_orbitals, read_charge_mesh, read_gamma_wavefunctions,
                        read_input, read_k_mesh, read_k_wavefunctions, read_stru, read_upf_header)
+from ao import BlochIntegrals, TwoCenter, density_pair, project_field, sample_bloch
 from xc import derivatives_lda
-from .fields import FourierGrid, density_pair, project, sample_bloch
-from .two_center import BlochIntegrals, TwoCenter
+from .fields import FourierGrid
 
 
 class GroundState:
@@ -88,9 +88,8 @@ class GroundState:
         self.ks_error = 0.
         self.h = np.empty_like(self.ints.s)
         for k, c in enumerate(self.c):
-            h = self.ints.t[k] + project(self.chi[k], self.v, self.chi[k], self.dv)
-            for b, _, coupling in self.ints.projectors:
-                h += b[k] @ coupling @ b[k].conj().T
+            h = self.ints.t[k] + project_field(self.chi[k], self.v, self.chi[k], self.dv)
+            h += self.ints.nonlocal_matrix(k)
             self.h[k] = h
             s = self.ints.s[k]
             self.metric_error = max(self.metric_error, np.max(abs(c.conj().T @ s @ c - np.eye(len(c)))))

@@ -4,6 +4,24 @@ LR 和 DFPT 共用 `xc`。它返回 Hartree 单位的非自旋极化 Libxc 导�
 
 DFPT 和 LR 的求解代码分别在 `dfpt/src/` 和 `lr/src/`，Python 接口沿用 `dfpt.run`、`lr.finite_q` 等模块名。单元测试、原生对照脚本和 Si 的 C++ probe 在各自的 `test/` 目录。从仓库根目录运行 `.venv/bin/python -m unittest discover` 可收集两套单元测试。独立数值验收按模块运行，例如 `python -m dfpt.test.verify_h2 --help` 和 `python -m lr.test.verify_finite_q --help`。
 
+## 共用 AO 积分
+
+LR 和 DFPT 从 `ao` 导入积分函数。调用方给出几何、$k$ 点、格点场或密度矩阵，并负责占据数、$k$ 点权重和响应方程。双中心表会重采样传入的径向轨道。若同时做格点积分，应先用原始径向轨道初始化 Gint，或给双中心表单独加载一份轨道。[双中心积分](ao/two_center.py) · [格点积分](ao/grid.py)
+
+| 入口 | 输入与返回值 |
+|---|---|
+| `overlap_matrices(..., ket_center_derivative=True)` | 返回 $S(k)$ 和固定 bra 的 $\langle\chi_{\mu k}\vert\partial_{\tau_{\nu\alpha}}\chi_{\nu k}\rangle$，后者形状为 `(nk,3,nao,nao)`。省略开关时只算 $S(k)$。 |
+| `nonlocal_matrices(tables, lattice, sites, species, kpoints)` | 用 `TwoCenter(basis, upf)` 的 AO–投影子表逐中心累加 $V_{\rm nl}(k)=\sum_I B_I(k)D_I B_I(k)^\dagger$。需要多次求导时可构建 `BlochIntegrals`，用 `nonlocal_matrix(k)` 复用投影子重叠，用 `derivative(k,K,atom,axis)` 取移动 AO 的 $\delta S,\delta(T+V_{\rm nl})$ 及固定 AO 的 $\delta V_{\rm nl}$。实 $\Gamma$ 的 `two_center_derivatives` 可只计算指定的 AO 行、列。 |
+| `vlocal(grid, field)`、`dvlocal(grid, field)` | 实 $\Gamma$ 点分别返回 $\langle\mu\vert v\vert\nu\rangle$ 和 $\langle\mu\vert v\vert\nabla_{\!r}\nu\rangle$。后者求右轨道的空间导数，右轨道中心导数带负号。场本身的导数通过 `vlocal(grid, dfield)` 投影。`gamma_local_derivatives` 将这项与两侧轨道中心导数组合成完整的局域离子势 AO 导数。 |
+| `fvl(grid, field, dm)`、`density(grid, dm)` | `fvl` 直接返回各原子的 AO 基组力，单位为 Ry/Bohr（场以 Ry 计）。对有向密度矩阵，它返回两倍的右端收缩。两者都可复用 `pack_density` 得到的原生实空间块，传 `packed=True` 即可。 |
+| `project_field(bra, field, ket, weight)` | 有限 $q$ 时，传入含完整 Bloch 相位的 bra、格点场和 ket，计算 $\langle\chi_{\mu,K}\vert v_q\vert\chi_{\nu,k}\rangle$，其中 $K=[k+q]$。把 ket 换成其空间梯度即可求对应的单侧导数。`bloch_tiles` 可按当前 rank 的网格分块提供轨道值和梯度。 |
+
+在 `DistributedGridIntegrator` 上，`vlocal` 返回本 rank 的二维 AO 块，`density` 和 `fvl` 接受同一分布的密度矩阵，`fvl` 在积分器内部归约原子力。显式 `dvlocal` 矩阵目前使用 `GridIntegrator` 的 CPU 接口，对给定网格切片只累加该切片。下列对照用 H 和 Si 的真实轨道检查右导数、非局域离子势、有限位移、有向力收缩和多 $k$ 密度的 Fourier 相位。[数值对照](ao/test/verify_integrals.py)
+
+```bash
+.venv/bin/python -m ao.test.verify_integrals /path/to/abacus-develop/tests/PP_ORB
+```
+
 ## 独立 LR-TDDFT 算例
 
 | 入口 | 用途 |
@@ -13,7 +31,7 @@ DFPT 和 LR 的求解代码分别在 `dfpt/src/` 和 `lr/src/`，Python 接口�
 | [Si 原胞多 $k$ 点 LR-TDA](lr/SI_MULTIK_TDA.md) | 逐 rank 与原生 $h(R)$ 的二维块循环分布和矩阵值对照，独立复算 24 个单重态 RPA 激发能。 |
 | [HF 与 HSE06 TDA](lr/HYBRID_TDA.md) | 用同一 H₂O 基态对照原生激发能和完整 TDA 矩阵，可读取 ABACUS 导出的积分，也可用 pyabacus 在内存生成。 |
 | [RI 积分与导数对照](lr/test/check_ri_integrals.py) | 逐块比较 ABACUS 与 pyabacus 的 $C,V$，对三个方向的 $dC,dV$ 做原子位移差分。 |
-| [局域赝势的 AO 位移导数](dfpt/src/local_ionic_dh.py) | 在实 $\Gamma$ 点逐个原子、方向构造 $\partial H_\mathrm{ion,loc}/\partial R$；激发态力可直接收缩两项。 |
+| [局域赝势的 AO 位移导数](ao/grid.py) | 在实 $\Gamma$ 点逐个原子和方向构造 $\partial H_\mathrm{ion,loc}/\partial R$，激发态力可直接收缩两项。 |
 | [LDA 激发态解析力](lr/LDA_FORCE.md) | 用 Z-vector 计算激发能和总激发态能量的解析力，并和原生实现及 18 个位移单点对照。 |
 | [HSE06 激发态解析力](lr/HSE_FORCE.md) | 从纯 KS 基态重建两个单重态的 Z-vector 力，局域赝势在倒空间求导，短程交换使用 LibRI 的解析导数。 |
 

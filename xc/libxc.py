@@ -85,11 +85,16 @@ def hse_coefficients(rho, sigma, alpha, omega, libxc, order, density_threshold):
     return _coefficients(rho, sigma, 428, libxc, order, density_threshold, (alpha, omega, omega))
 
 
+def pbe_coefficients(rho, sigma, libxc, order, density_threshold, *, alpha=0.):
+    """Local PBE or PBE0 derivatives, with fraction alpha of PBE exchange removed."""
+    x = _coefficients(rho, sigma, 101, libxc, order, density_threshold)
+    c = _coefficients(rho, sigma, 130, libxc, order, density_threshold)
+    return tuple((1-alpha)*left + right for left, right in zip(x, c))
+
+
 def pbe_derivatives(rho, sigma, libxc=None):
     """PBE response coefficients (v_sigma, f_rhorho, f_rhosigma, f_sigmasigma)."""
-    x = _coefficients(rho, sigma, 101, libxc, 2, 1e-14)
-    c = _coefficients(rho, sigma, 130, libxc, 2, 1e-14)
-    return tuple(left + right for left, right in zip(x[1:], c[1:]))
+    return pbe_coefficients(rho, sigma, libxc, 2, 1e-14)[1:]
 
 
 def hse_derivatives(rho, sigma, alpha, omega, libxc=None):

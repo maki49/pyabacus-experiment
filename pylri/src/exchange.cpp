@@ -1,5 +1,6 @@
 #include <RI/comm/mix/Communicate_Tensors_Map_Judge.h>
 #include <RI/physics/Exx.h>
+#include <RI/ri/Cell_Nearest.h>
 #include <mpi.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -56,12 +57,13 @@ Tensor geometry_tensor(const Array &data)
     return owned;
 }
 
-class GammaExchange
+class Exchange
 {
 public:
-    GammaExchange(const std::array<Position, 3>& lattice, const std::vector<Position>& positions,
-                  const std::vector<int>& counts, const py::object& cs, const py::object& vs,
-                  double c_threshold, double v_threshold, const std::string& device, MPI_Fint handle, bool partitioned, const std::array<int, 2>& grid)
+    Exchange(const std::array<Position, 3>& lattice, const std::vector<Position>& positions,
+             const std::vector<int>& counts, const py::object& cs, const py::object& vs,
+             double c_threshold, double v_threshold, const std::string& device, MPI_Fint handle,
+             bool partitioned, const std::array<int, 2>& grid, const Cell& period)
         : partitioned_(partitioned), counts_(counts)
     {
         if (device == "cuda")
@@ -130,7 +132,10 @@ public:
                 }
             });
         }
-        exx_.set_parallel(comm_, atoms, lattice, Cell{1,1,1});
+        for (int n : period)
+            if (n <= 0)
+                throw std::invalid_argument("BvK periods must be positive");
+        exx_.set_parallel(comm_, atoms, lattice, period);
         exx_.set_Cs(c, c_threshold);
         exx_.set_Vs(v, v_threshold);
     }
@@ -165,6 +170,57 @@ public:
                         h(row + mu, col + nu) -= 2. * block(mu, nu);
             }
         }
+        return result;
+    }
+
+    py::dict apply_periodic(const py::object& density)
+    {
+        Blocks dm;
+        read_inputs(partitioned_, [&] {
+            for (const auto& entry : density.cast<py::dict>())
+            {
+                const auto [i, j, r] = py::cast<std::tuple<int, int, Cell>>(entry.first);
+                check_pair(i, j);
+                const auto raw = py::array::ensure(entry.second);
+                if (!raw || std::string("fiu").find(raw.dtype().kind()) == std::string::npos)
+                    throw std::invalid_argument("Periodic AO density must be real");
+                const Array p = Array::ensure(raw);
+                if (p.ndim() != 2 || p.shape(0) != counts_[i] || p.shape(1) != counts_[j])
+                    throw std::invalid_argument("Density block shape differs from AO counts");
+                dm[i].emplace(std::make_pair(j, r), geometry_tensor(p));
+            }
+        });
+        exx_.set_Ds(dm, 0.);
+        exx_.cal_Hs();
+
+        // LibRI contributions from all ranks belong to the owner of i.
+        // Its second index uses centred residues modulo the BvK period.
+        using namespace RI::Array_Operator;
+        const auto& p = exx_.period;
+        std::set<int> rows;
+        std::set<std::pair<int,Cell>> cols;
+        for (int i : row_atoms_)
+        {
+            if (owns_row(i)) rows.insert(i);
+            for (int x = 0; x < p[0]; ++x)
+                for (int y = 0; y < p[1]; ++y)
+                    for (int z = 0; z < p[2]; ++z)
+                        cols.emplace(i, Cell{x,y,z} % p);
+        }
+        const Blocks owned = RI::Communicate_Tensors_Map_Judge::comm_map2(comm_, exx_.Hs, rows, cols);
+        RI::Cell_Nearest<int,int,3,double,3> nearest;
+        nearest.init(exx_.atoms_pos, exx_.latvec, p);
+        py::dict result;
+        for (const auto& [i, pairs] : owned)
+            for (const auto& [key, block] : pairs)
+            {
+                const int j = key.first;
+                const Cell r = nearest.get_cell_nearest_discrete(i, j, key.second);
+                Array h({counts_[i], counts_[j]});
+                std::transform(block.ptr(), block.ptr() + h.size(), h.mutable_data(),
+                               [](double x) { return -2. * x; });
+                result[py::make_tuple(i, j, py::make_tuple(r[0], r[1], r[2]))] = std::move(h);
+            }
         return result;
     }
 
@@ -298,6 +354,22 @@ private:
         return dm;
     }
 
+    bool owns_row(int i) const
+    {
+        if (!partitioned_) return true;
+        const int nat = counts_.size();
+        const int begin = rank_ * (nat / size_) + std::min(rank_, nat % size_);
+        return i >= begin && i < begin + nat / size_ + (rank_ < nat % size_);
+    }
+
+    void check_pair(int i, int j) const
+    {
+        if (i < 0 || j < 0 || size_t(i) >= counts_.size() || size_t(j) >= counts_.size())
+            throw std::invalid_argument("Atom index outside RI geometry");
+        if (!owns_row(i))
+            throw std::invalid_argument("RI block outside this rank's first-atom partition");
+    }
+
     Blocks geometry_blocks(const py::dict& source, bool coefficients,
                            std::vector<py::ssize_t>& auxiliary) const
     {
@@ -314,16 +386,7 @@ private:
             const auto key = py::cast<std::tuple<int, int, Cell>>(entry.first);
             const int i = std::get<0>(key);
             const int j = std::get<1>(key);
-            if (i < 0 || j < 0 || size_t(i) >= counts_.size() || size_t(j) >= counts_.size())
-                throw std::invalid_argument("Atom index outside RI geometry");
-            if (partitioned_)
-            {
-                const int nat = counts_.size();
-                const int begin = rank_ * (nat / size_) + std::min(rank_, nat % size_);
-                const int end = begin + nat / size_ + (rank_ < nat % size_);
-                if (i < begin || i >= end)
-                    throw std::invalid_argument("RI block outside this rank's first-atom partition");
-            }
+            check_pair(i, j);
             const py::array raw = py::array::ensure(entry.second);
             if (!raw || std::string("fiu").find(raw.dtype().kind()) == std::string::npos)
                 throw std::invalid_argument("RI blocks must contain real numbers");
@@ -370,11 +433,12 @@ PYBIND11_MODULE(_exchange, m)
 #else
     m.attr("cuda_compiled") = false;
 #endif
-    py::class_<GammaExchange>(m, "_GammaExchange")
+    py::class_<Exchange>(m, "_Exchange")
         .def(py::init<const std::array<Position, 3>&, const std::vector<Position>&,
                       const std::vector<int>&, const py::object&, const py::object&, double, double,
-                      const std::string&, MPI_Fint, bool, const std::array<int, 2>&>())
-        .def("apply", &GammaExchange::apply)
-        .def("set_derivatives", &GammaExchange::set_derivatives)
-        .def("exchange_force", &GammaExchange::exchange_force);
+                      const std::string&, MPI_Fint, bool, const std::array<int, 2>&, const Cell&>())
+        .def("apply", &Exchange::apply)
+        .def("apply_periodic", &Exchange::apply_periodic)
+        .def("set_derivatives", &Exchange::set_derivatives)
+        .def("exchange_force", &Exchange::exchange_force);
 }

@@ -1,4 +1,4 @@
-"""Real Gamma-point AO exchange using ABACUS local-RI coefficients and Coulomb blocks."""
+"""Real AO exchange using ABACUS local-RI coefficients and Coulomb blocks."""
 
 from pathlib import Path
 
@@ -6,7 +6,7 @@ import numpy as np
 from mpi4py import MPI
 
 from ._layout import collective_layout as _collective_layout
-from ._exchange import _GammaExchange, cuda_compiled
+from ._exchange import _Exchange, cuda_compiled
 
 
 def _real(array, name):
@@ -113,6 +113,38 @@ def read_ri_blocks(output, nat):
     return _read_blocks(output / "Cs", True, nat), _read_blocks(output / "Vs", False, nat)
 
 
+class PeriodicRIExchange:
+    """Real BvK exchange with the same (i,j,R) block convention as pyabacus.
+
+    With partitioned=True each rank supplies Cs, Vs and P for its contiguous
+    first-atom partition and receives K for that partition. Otherwise rank
+    zero supplies all inputs and the returned K is replicated.
+    """
+
+    def __init__(self, lattice, positions, nao_per_atom, Cs, Vs, period, *,
+                 c_threshold=0., v_threshold=0., device="cpu", comm=None, partitioned=False):
+        self._comm = _communicator(comm)
+
+        def settings():
+            repeat = np.asarray(period)
+            if repeat.shape != (3,) or repeat.dtype.kind not in "iu" or np.any(repeat < 1):
+                raise ValueError("Expected three positive integer BvK periods")
+            return (*_geometry(lattice, positions, nao_per_atom, c_threshold, v_threshold, device),
+                    repeat.tolist(), partitioned)
+
+        lat, sites, counts, ct, vt, device, repeat, split = _on_root(self._comm, settings, broadcast=True)
+        self._native = _Exchange(lat, sites, counts, Cs, Vs, ct, vt, device, self._comm.py2f(),
+                                 split, (0, 0), repeat)
+
+    def apply_exchange(self, density):
+        """Contract real single-spin P(i,j,R) into signed K(i,j,R) in Ry.
+
+        Supply each residue class once. The output uses the nearest image of
+        j relative to i as in ABACUS. Multiply the hybrid fraction externally.
+        """
+        return self._native.apply_periodic(density)
+
+
 class RIExchange:
     """Real-Gamma, closed-shell singlet TDA exchange.
 
@@ -144,8 +176,8 @@ class RIExchange:
             partitioned = self._comm.bcast(partitioned, root=0)
         self._layout = _collective_layout(self._comm, counts, process_grid, block_size)
         grid = self._layout.grid if self._layout else (0, 0)
-        self._native = _GammaExchange(lattice, positions, counts, Cs, Vs, ct, vt,
-                                      device, self._comm.py2f(), partitioned, grid)
+        self._native = _Exchange(lattice, positions, counts, Cs, Vs, ct, vt,
+                                 device, self._comm.py2f(), partitioned, grid, (1, 1, 1))
 
     @property
     def rows(self):

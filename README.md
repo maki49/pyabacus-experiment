@@ -26,6 +26,31 @@ LR 和 DFPT 从 `ao` 导入积分函数。调用方给出几何、$k$ 点、格�
 
 [位置积分](ao/position.py)沿用 pyabacus 的双中心重叠表。把以 bra 为原点的 $r_\alpha\phi_{lm}$ 分到 $l\pm1$ 两组径向通道，方向余弦系数按角动量缓存，最后加上 $\tau_{i\alpha}S_{ij}(R)$。若 bra 也平移到 $L$ 胞，需在相对平移 $R-L$ 的结果上再加 $L_\alpha S_{ij}(R-L)$，其中 $L_\alpha$ 取笛卡尔分量。普通 `TwoCenter` 可直接使用。对照 `out_mat_r` 时，用独立的一份径向轨道建立 `TwoCenter.for_position(basis, upf, lcao_ecut=...)`，复现原生位置表的加密动量网格。[H₂O 与碳的逐块对照](ao/test/verify_position.py)
 
+## 速度矩阵
+
+从已收敛的标量 LCAO 基态生成 LibRPA 格式的 `velocity_matrix.txt`。使用 `nspin 1`、`out_wfc_lcao 1` 和 `symmetry -1`，单个 Γ 点也可用 `gamma_only 1`。保留输入结构、轨道、UPF 和 SCF 目录。运行不需要 `out_hsr`、`out_mat_r`、`out_ri_cv` 或原生 RPA 输出。位置积分使用 SciPy 的 `sph_harm_y`。含 EXX 的计算需要重新编译安装带周期接口的 [pylri](pylri/README.md)。
+
+```bash
+.venv/bin/python -m lr.velocity /path/to/scf --output velocity_matrix.txt
+```
+
+[外层选择和 KS 投影](lr/src/velocity.py)提供 `ao_velocity(g)` 和 `ks_velocity(g)`，其中 `g = ScalarOrbitals(case)`，也可直接传入 LR 的 `PeriodicOrbitals`。Python 数组按 $k$、方向、bra、ket 排列，单位为 Hartree·Bohr。文本输出按 ABACUS 的列优先顺序写出全部已保存能带，单位为 eV·Å。
+
+| `--method` | [AO 计算](ao/velocity.py) |
+|---|---|
+| `auto` | 默认读取 SCF 的实际交换比例。没有 EXX 时优先选 `semilocal`，减少有限 AO 空间投影的误差。有 EXX 时选 `full`。 |
+| `semilocal` | `semilocal_velocity` 直接算动量和非局域赝势对易子。对每个投影子镜像，先把位置积分的原点移到该投影子中心，再做 Bloch 求和。此路径对应原生 `rpa_out_vel`，强制使用它会省略 EXX 对易子。 |
+| `full` | `full_velocity` 使用 $H,S,\partial_k H,\partial_k S,r$。外层从波函数重建密度，计算局域离子势、Hartree 势、局域 XC 和可选的 RI 交换。支持 LDA、PBE、HF、PBE0 和 HSE，局域 XC 目前要求无 NLCC。可用 `--libxc` 指定动态库。 |
+
+[基态交换](lr/src/periodic_exchange.py)要求完整、等权、以 Γ 为中心的规则 $k$ 网格，以及满足时间反演对称的密度。每个 rank 只提供自己负责的原子行，原生 LibRI 保留平移指标。格点积分与交换都在折叠后归约，最终 AO 和 KS 矩阵在各 rank 上完整保存。偶数网格上等距的两个边界镜像可产生相同的 $H(k)$ 和不同的导数。`hamiltonian` 保留 ABACUS 的最近镜像选择，`full_velocity` 默认对两个方向取厄米平均。比对原始公式可传 `hermitian=False`。
+
+[原生验收](lr/test/verify_velocity.py)在三点 H₂ 上逐项比较含 p 轨道的 `rpa_out_vel` 文件，最大差为 $1.20\times10^{-6}$ eV·Å 以内。对 HF、HSE、PBE0，独立折叠原生 $H(R),S(R),r(R)$ 并用本征值计算 KS 对易子。三点算例和额外的两点 HSE 算例中，速度最大差为 $3.31\times10^{-7}$ Hartree·Bohr 以内。测试使用 ABACUS 的 FFT 双中心表。
+
+```bash
+.venv/bin/python -m lr.test.verify_velocity --abacus /path/to/abacus --pp-orb /path/to/abacus-develop/tests/PP_ORB
+OMP_NUM_THREADS=2 mpiexec -n 2 .venv/bin/python -m lr.test.verify_velocity --reuse
+```
+
 ## 独立 LR-TDDFT 算例
 
 | 入口 | 用途 |

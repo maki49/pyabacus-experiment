@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import numpy as np
 from mpi4py import MPI
-from pylri import RIExchange, read_ri_blocks
+from pylri import PeriodicRIExchange, RIExchange, read_ri_blocks
 
 
 class TestGammaExchange(unittest.TestCase):
@@ -58,6 +58,43 @@ class TestGammaExchange(unittest.TestCase):
         np.testing.assert_allclose(exchange.apply_exchange(1e-9*p), 1e-9*ref, atol=1e-20)
         np.testing.assert_array_equal(exchange.apply_exchange(0.*p), np.zeros_like(p))
         np.testing.assert_allclose(exchange.apply_exchange(-p), -ref, atol=1e-11)
+
+    def test_periodic_exchange(self):
+        # Three primitive images, including an oriented off-site C. Compare to
+        # an independent dense contraction of the explicitly repeated cell.
+        b, v = np.zeros((15, 9, 9)), np.zeros((15, 15))
+        slices = (slice(0, 1), slice(1, 3))
+        def ao(cell, i):
+            return slice(3*cell+slices[i].start, 3*cell+slices[i].stop)
+        def aux(cell, i):
+            return slice(5*cell, 5*cell+2) if i == 0 else slice(5*cell+2, 5*cell+5)
+        p = self.rng.normal(size=(3, 3, 3))
+        dm = np.zeros((9, 9))
+        for t in range(3):
+            for (i, j, r), a in self.cs.items():
+                u, w = ao(t, i), ao((t+r[0])%3, j)
+                b[aux(t, i), u, w] += a
+                b[aux(t, i), w, u] += a.transpose(0, 2, 1)
+            for (i, j, r), a in self.vs.items():
+                v[aux(t, i), aux((t+r[0])%3, j)] += a
+            for r in range(3):
+                dm[3*t:3*t+3, 3*r:3*r+3] = p[(r-t)%3]
+        ref = -2*np.einsum("umn,uv,vij,nj->mi", b, v, b, dm, optimize=True)
+        comm = MPI.COMM_WORLD
+        rows = np.array_split(np.arange(2), comm.size)[comm.rank]
+        def local(blocks):
+            return {key: block for key, block in blocks.items() if key[0] in rows}
+        exchange = PeriodicRIExchange(*self.geometry, local(self.cs), local(self.vs), (3, 1, 1),
+                                      comm=comm, partitioned=True, device=self.device)
+        blocks = {(i, j, (r, 0, 0)): p[r, slices[i], slices[j]]
+                  for i in rows for j in range(2) for r in range(3)}
+        h = exchange.apply_exchange(blocks)
+        self.assertEqual(len(h), 6*len(rows))
+        for (i, j, (x, y, z)), block in h.items():
+            self.assertIn(i, rows)
+            self.assertIn(x, (-1, 0, 1))
+            self.assertEqual((y, z), (0, 0))
+            np.testing.assert_allclose(block, ref[ao(0, i), ao(x%3, j)], atol=1e-11, rtol=0)
 
     def test_plain_readonly_geometry_is_snapshotted(self):
         def readonly_views(blocks):

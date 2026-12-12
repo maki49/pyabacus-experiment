@@ -13,7 +13,7 @@ from lr.hybrid_tda import WaterTDA
 from lr.lda_force import BOHR_ANG, RY_EV, ForceResult
 from lr.parallel import get_comm, map_tasks, root_call
 from lr.solvers import casida_roots, solve_z
-from xc import HSE_SIGMA_FLOOR, gga_response, gga_third_response, hse_coefficients
+from xc import HSE_SIGMA_FLOOR, gga_potential, gga_response, gga_third_response, hse_coefficients
 
 
 class SemilocalForce:
@@ -24,11 +24,9 @@ class SemilocalForce:
         self.domain = system.domain
         sigma = np.sum(system.grad0**2, axis=-1)
         args = system.alpha, system.omega, libxc
-        vr, vs = hse_coefficients(rho, sigma, *args, 1, 1e-10)
-        vr = np.where(rho > 1e-10, vr, 0.)
-        vs = np.where((rho > 1e-6) & (sigma > 1e-20), vs, 0.)
+        coefficients = hse_coefficients(rho, sigma, *args, 1, 1e-10)
         hartree = self.domain.ifftn(.5*system.coulomb*self.domain.fftn(rho)).real
-        self.gs_potential = hartree + 2*(vr-system.divergence(2*vs[..., None]*system.grad0))
+        self.gs_potential = hartree + 2*gga_potential(rho, system.grad0, sigma, coefficients, system.divergence)
         raw = hse_coefficients(rho, sigma, *args, 2, 1e-14)[1:]
         # KernelXC::Purpose::GroundStateResponse retries using the LR floor only on nonfinite raw coefficients.
         self.used_hessian_floor = bool(self.domain.sum(int(not all(np.isfinite(a).all() for a in raw))))

@@ -8,6 +8,7 @@ from pyabacus.ModuleGint import GridIntegrator, LocalIonicPotential
 from abacus_io import load_orbitals
 from ao.grid import density, dvlocal, fvl, gamma_local_derivatives, pack_density, project_field, sample_bloch, vlocal
 from ao.two_center import BlochIntegrals, TwoCenter, nonlocal_matrices, overlap_matrices, two_center_derivatives
+from ao.velocity import core_matrices, semilocal_velocity
 
 
 def check(pp_orb):
@@ -33,6 +34,21 @@ def check(pp_orb):
     vnl = nonlocal_matrices(tables, lattice, sites, species, kpoints)
     compare("streamed and cached Vnl(k)", vnl, np.stack([ints.nonlocal_matrix(k) for k in range(3)]), 1e-12)
     compare("Hermitian Vnl(k)", vnl, vnl.conj().swapaxes(-1, -2), 1e-12)
+
+    h, metric, dhdk, dsdk = core_matrices(tables, lattice, sites, species, kpoints)
+    compare("core S(k)", metric, s, 1e-12)
+    compare("core T+Vnl(k)", h, ints.t+vnl, 1e-12)
+    dk = 1e-6
+    for a in range(3):
+        delta = dk*lattice[:, a]/(2*np.pi)
+        hp, sp, *_ = core_matrices(tables, lattice, sites, species, kpoints+delta)
+        hm, sm, *_ = core_matrices(tables, lattice, sites, species, kpoints-delta)
+        compare(f"dS/dk_{a} vs Cartesian difference", dsdk[:, a], (sp-sm)/(2*dk), 1e-8)
+        compare(f"d(T+Vnl)/dk_{a} vs Cartesian difference", dhdk[:, a], (hp-hm)/(2*dk), 1e-8)
+    vel = semilocal_velocity(tables, lattice, sites, species, kpoints)
+    compare("Hermitian semilocal velocity", vel, vel.conj().swapaxes(-1, -2), 1e-11)
+    compare("shifted projector origins", vel,
+            semilocal_velocity(tables, lattice, sites+lattice[1], species, kpoints), 1e-11)
 
     atom, axis, step = 1, 0, 1e-4
     shift = np.zeros_like(sites)

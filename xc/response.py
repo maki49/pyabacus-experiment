@@ -2,6 +2,14 @@
 import numpy as np
 
 
+def gga_potential(rho, gradient, sigma, coefficients, divergence):
+    """Ground-state GGA potential with the ABACUS density and gradient cutoffs."""
+    vr, vs = coefficients
+    vr = np.where(rho > 1e-10, vr, 0.)
+    vs = np.where((rho > 1e-6) & (sigma > 1e-20), vs, 0.)
+    return vr - divergence(2*vs[..., None]*gradient)
+
+
 def gga_response(density, gradient, ground_gradient, coefficients, divergence):
     """Apply fxc to a density variation and its gradient, including the GGA flux."""
     vs, rr, rs, ss = coefficients

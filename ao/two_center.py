@@ -53,15 +53,34 @@ def _table(bra, ket, operator, mesh):
 
 class TwoCenter:
     """Resample the supplied basis once, then tabulate S, T and AO–beta on first use."""
-    def __init__(self, basis, upf):
+    def __init__(self, basis, upf=None):
         from pyabacus.ModuleNAO import RadialCollection
 
         self.basis = basis
-        self.beta = RadialCollection()
-        self.info = self.beta.build_projectors(upf)
-        self._mesh = _radial_mesh(basis, self.beta)
+        self.beta = RadialCollection() if upf is not None else None
+        self.info = self.beta.build_projectors(upf) if self.beta is not None else []
+        self._mesh = _radial_mesh(basis, self.beta) if self.beta is not None else _radial_mesh(basis)
         self.orbitals = [basis.orbital_indices(it) for it in range(basis.ntype)]
-        self.projector_channels = [self.beta.orbital_indices(it) for it in range(self.beta.ntype)]
+        self.projector_channels = [self.beta.orbital_indices(it) for it in range(len(self.info))]
+
+    @classmethod
+    def for_position(cls, basis, upf=None, *, lcao_ecut, lcao_dk=.01, lcao_dr=.01):
+        """Use a fresh basis with the extended k mesh of ABACUS PosOpBasis.
+
+        Both the first moment and its origin correction use this quadrature.
+        Keep the ordinary SCF tables separate for S, T and the momentum integral.
+        """
+        if min(lcao_ecut, lcao_dk, lcao_dr) <= 0:
+            raise ValueError("Position integral mesh parameters must be positive")
+        tables = cls(basis, upf)
+        kmax = (2 if lcao_ecut < 20 else 1)*np.sqrt(lcao_ecut)
+        nk = 4*((int(kmax/lcao_dk)+4) | 1) + 1
+        for radial in (tables.basis, tables.beta, tables.position.weighted):
+            if radial is not None:
+                radial.set_uniform_grid(False, nk, (nk-1)*lcao_dk, "t", False)
+        nr = int(np.ceil(tables._mesh[1]/lcao_dr)) + 1
+        tables._mesh = (nr, (nr-1)*lcao_dr)
+        return tables
 
     @cached_property
     def s(self):
@@ -73,7 +92,14 @@ class TwoCenter:
 
     @cached_property
     def b(self):
+        if self.beta is None:
+            raise ValueError("AO–projector integrals require UPFs")
         return _table(self.basis, self.beta, "S", self._mesh)
+
+    @cached_property
+    def position(self):
+        from .position import PositionIntegrals
+        return PositionIntegrals(self)
 
 
 def bloch_block(table, bra, ket, displacements, phases, *, gradients=True):

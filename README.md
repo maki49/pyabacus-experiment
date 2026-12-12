@@ -10,6 +10,7 @@ LR 和 DFPT 从 `ao` 导入积分函数。调用方给出几何、$k$ 点、格�
 
 | 入口 | 输入与返回值 |
 |---|---|
+| `position_blocks(tables, lattice, sites, species, projectors=False)` | 以 $(i,j,R)$ 为键返回形状为 `(3,ni,nj)` 的 $\langle\phi_{i0}\vert\mathbf r\vert\phi_{jR}\rangle$，单位为 Bohr。设置 `projectors=True` 将 ket 换成 $\beta_{jR}$。 |
 | `overlap_matrices(..., ket_center_derivative=True)` | 返回 $S(k)$ 和固定 bra 的 $\langle\chi_{\mu k}\vert\partial_{\tau_{\nu\alpha}}\chi_{\nu k}\rangle$，后者形状为 `(nk,3,nao,nao)`。省略开关时只算 $S(k)$。 |
 | `nonlocal_matrices(tables, lattice, sites, species, kpoints)` | 用 `TwoCenter(basis, upf)` 的 AO–投影子表逐中心累加 $V_{\rm nl}(k)=\sum_I B_I(k)D_I B_I(k)^\dagger$。需要多次求导时可构建 `BlochIntegrals`，用 `nonlocal_matrix(k)` 复用投影子重叠，用 `derivative(k,K,atom,axis)` 取移动 AO 的 $\delta S,\delta(T+V_{\rm nl})$ 及固定 AO 的 $\delta V_{\rm nl}$。实 $\Gamma$ 的 `two_center_derivatives` 可只计算指定的 AO 行、列。 |
 | `vlocal(grid, field)`、`dvlocal(grid, field)` | 实 $\Gamma$ 点分别返回 $\langle\mu\vert v\vert\nu\rangle$ 和 $\langle\mu\vert v\vert\nabla_{\!r}\nu\rangle$。后者求右轨道的空间导数，右轨道中心导数带负号。场本身的导数通过 `vlocal(grid, dfield)` 投影。`gamma_local_derivatives` 将这项与两侧轨道中心导数组合成完整的局域离子势 AO 导数。 |
@@ -20,7 +21,10 @@ LR 和 DFPT 从 `ao` 导入积分函数。调用方给出几何、$k$ 点、格�
 
 ```bash
 .venv/bin/python -m ao.test.verify_integrals /path/to/abacus-develop/tests/PP_ORB
+.venv/bin/python -m ao.test.verify_position /path/to/abacus-develop/tests
 ```
+
+[位置积分](ao/position.py)沿用 pyabacus 的双中心重叠表。把以 bra 为原点的 $r_\alpha\phi_{lm}$ 分到 $l\pm1$ 两组径向通道，方向余弦系数按角动量缓存，最后加上 $\tau_{i\alpha}S_{ij}(R)$。若 bra 也平移到 $L$ 胞，需在相对平移 $R-L$ 的结果上再加 $L_\alpha S_{ij}(R-L)$，其中 $L_\alpha$ 取笛卡尔分量。普通 `TwoCenter` 可直接使用。对照 `out_mat_r` 时，用独立的一份径向轨道建立 `TwoCenter.for_position(basis, upf, lcao_ecut=...)`，复现原生位置表的加密动量网格。[H₂O 与碳的逐块对照](ao/test/verify_position.py)
 
 ## 独立 LR-TDDFT 算例
 
